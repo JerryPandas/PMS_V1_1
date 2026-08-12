@@ -28,11 +28,15 @@ import {
   TableContainer,
   Tooltip,
   Switch,
+  Pagination,
+  Snackbar,
+  Alert,
 } from "@mui/material";
 import { Add, Search, Edit, Person } from "@mui/icons-material";
-import { usersApi } from "../services/api";
+import { useCreateUserMutation, useGetUsersQuery, useGetUserStatsQuery, useUpdateUserMutation } from "../services/api";
 import { ROLE_MAP, avatarColor, getInitials } from "../utils/helpers";
-import useAuthStore from "../store/authStore";
+import { useSelector } from "react-redux";
+import { selectCurrentUser } from "../store/authSlice";
 
 const INIT_FORM = {
   username: "",
@@ -46,35 +50,27 @@ const INIT_FORM = {
 };
 
 export default function PersonnelPage() {
-  const { user: currentUser } = useAuthStore();
-  const [users, setUsers] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const currentUser = useSelector(selectCurrentUser);
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [roleFilter, setRoleFilter] = useState("");
+  const [page, setPage] = useState(1);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editUser, setEditUser] = useState(null);
   const [form, setForm] = useState(INIT_FORM);
   const [saving, setSaving] = useState(false);
-  const [total, setTotal] = useState(0);
-
-  const load = async () => {
-    setLoading(true);
-    try {
-      const res = await usersApi.getAll({
-        search,
-        role: roleFilter || undefined,
-        pageSize: 100,
-      });
-      setUsers(res.data.data?.items || []);
-      setTotal(res.data.data?.totalCount || 0);
-    } finally {
-      setLoading(false);
-    }
-  };
+  const [message, setMessage] = useState(null);
+  const { data, isLoading: loading, isFetching } = useGetUsersQuery({ search: debouncedSearch || undefined, role: roleFilter || undefined, page, pageSize: 20 });
+  const { data: stats } = useGetUserStatsQuery();
+  const [createUser] = useCreateUserMutation();
+  const [updateUser] = useUpdateUserMutation();
+  const users = data?.items || [];
+  const total = data?.totalCount || 0;
 
   useEffect(() => {
-    load();
-  }, [search, roleFilter]);
+    const timer = setTimeout(() => { setDebouncedSearch(search.trim()); setPage(1); }, 350);
+    return () => clearTimeout(timer);
+  }, [search]);
 
   const openCreate = () => {
     setEditUser(null);
@@ -101,7 +97,7 @@ export default function PersonnelPage() {
     setSaving(true);
     try {
       if (editUser) {
-        await usersApi.update(editUser.id, {
+        await updateUser({ id: editUser.id,
           email: form.email,
           fullName: form.fullName,
           role: form.role,
@@ -109,21 +105,21 @@ export default function PersonnelPage() {
           phone: form.phone,
           position: form.position,
           isActive: editUser.isActive,
-        });
+        }).unwrap();
       } else {
-        await usersApi.create(form);
+        await createUser(form).unwrap();
       }
       setDialogOpen(false);
-      load();
+      setMessage({ severity: "success", text: editUser ? "User updated" : "User added" });
     } catch (err) {
-      alert(err.response?.data?.message || "Save failed");
+      setMessage({ severity: "error", text: err.data?.message || "Unable to save user" });
     } finally {
       setSaving(false);
     }
   };
 
   const handleToggleActive = async (u) => {
-    await usersApi.update(u.id, {
+    try { await updateUser({ id: u.id,
       email: u.email,
       fullName: u.fullName,
       role: u.role,
@@ -131,8 +127,7 @@ export default function PersonnelPage() {
       phone: u.phone,
       position: u.position,
       isActive: !u.isActive,
-    });
-    load();
+    }).unwrap(); } catch (err) { setMessage({ severity: "error", text: err.data?.message || "Unable to update status" }); }
   };
 
   const isAdmin = currentUser?.role === "Admin";
@@ -144,20 +139,22 @@ export default function PersonnelPage() {
           display: "flex",
           justifyContent: "space-between",
           alignItems: "center",
+          gap: 2,
+          flexWrap: "wrap",
           mb: 3,
         }}
       >
         <Box>
           <Typography variant="h5" fontWeight={700}>
-            Personnel
+            People
           </Typography>
           <Typography variant="body2" color="text.secondary">
-            {total} members total
+            {total} total
           </Typography>
         </Box>
         {isAdmin && (
           <Button variant="contained" startIcon={<Add />} onClick={openCreate}>
-            Add Member
+            Add user
           </Button>
         )}
       </Box>
@@ -165,7 +162,7 @@ export default function PersonnelPage() {
       {/* Role stats */}
       <Grid container spacing={2} mb={3}>
         {Object.entries(ROLE_MAP).map(([role, info]) => (
-          <Grid item xs={12} sm={4} key={role}>
+          <Grid size={{ xs: 12, sm: 4 }} key={role}>
             <Card>
               <CardContent
                 sx={{
@@ -178,10 +175,10 @@ export default function PersonnelPage() {
                 <Person sx={{ color: `${info.color}.main`, fontSize: 32 }} />
                 <Box>
                   <Typography variant="h5" fontWeight={700}>
-                    {users.filter((u) => u.role === role).length}
+                    {role === "Admin" ? stats?.admins || 0 : role === "Manager" ? stats?.managers || 0 : stats?.members || 0}
                   </Typography>
                   <Typography variant="body2" color="text.secondary">
-                    {info.label}s
+                    {info.label}
                   </Typography>
                 </Box>
               </CardContent>
@@ -191,10 +188,10 @@ export default function PersonnelPage() {
       </Grid>
 
       {/* Filters */}
-      <Box sx={{ display: "flex", gap: 2, mb: 3 }}>
+      <Box sx={{ display: "flex", gap: 2, mb: 3, flexWrap: "wrap" }}>
         <TextField
           size="small"
-          placeholder="Search by name, username or email..."
+          placeholder="Search name, username, or email…"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           InputProps={{
@@ -204,16 +201,16 @@ export default function PersonnelPage() {
               </InputAdornment>
             ),
           }}
-          sx={{ minWidth: 280 }}
+          sx={{ minWidth: { xs: "100%", sm: 280 }, flex: { xs: "1 1 100%", sm: "0 1 auto" } }}
         />
         <FormControl size="small" sx={{ minWidth: 140 }}>
           <InputLabel>Role</InputLabel>
           <Select
             value={roleFilter}
             label="Role"
-            onChange={(e) => setRoleFilter(e.target.value)}
+            onChange={(e) => { setRoleFilter(e.target.value); setPage(1); }}
           >
-            <MenuItem value="">All</MenuItem>
+            <MenuItem value="">All roles</MenuItem>
             {Object.entries(ROLE_MAP).map(([k, v]) => (
               <MenuItem key={k} value={k}>
                 {v.label}
@@ -237,7 +234,7 @@ export default function PersonnelPage() {
                   },
                 }}
               >
-                <TableCell>Member</TableCell>
+                <TableCell>User</TableCell>
                 <TableCell>Contact</TableCell>
                 <TableCell>Department / Position</TableCell>
                 <TableCell>Role</TableCell>
@@ -259,7 +256,7 @@ export default function PersonnelPage() {
                     align="center"
                     sx={{ py: 6, color: "text.secondary" }}
                   >
-                    No members found
+                    No users found
                   </TableCell>
                 </TableRow>
               ) : (
@@ -349,7 +346,7 @@ export default function PersonnelPage() {
                           </Tooltip>
                         ) : (
                           <Chip
-                            label={u.isActive ? "Active" : "Inactive"}
+                              label={u.isActive ? "Active" : "Inactive"}
                             size="small"
                             color={u.isActive ? "success" : "default"}
                           />
@@ -370,6 +367,7 @@ export default function PersonnelPage() {
           </Table>
         </TableContainer>
       </Card>
+      {total > 20 && <Pagination sx={{ mt: 3, display: "flex", justifyContent: "center" }} page={page} count={Math.ceil(total / 20)} onChange={(_, value) => setPage(value)} disabled={isFetching} />}
 
       {/* Create / Edit Dialog */}
       <Dialog
@@ -378,12 +376,12 @@ export default function PersonnelPage() {
         maxWidth="sm"
         fullWidth
       >
-        <DialogTitle>{editUser ? "Edit Member" : "Add Member"}</DialogTitle>
+        <DialogTitle>{editUser ? "Edit user" : "Add user"}</DialogTitle>
         <DialogContent dividers>
           <Grid container spacing={2} sx={{ pt: 1 }}>
             {!editUser && (
               <>
-                <Grid item xs={6}>
+                <Grid size={6}>
                   <TextField
                     fullWidth
                     size="small"
@@ -394,11 +392,11 @@ export default function PersonnelPage() {
                     }
                   />
                 </Grid>
-                <Grid item xs={6}>
+                <Grid size={6}>
                   <TextField
                     fullWidth
                     size="small"
-                    label="Password *"
+                    label="Initial password *"
                     type="password"
                     value={form.password}
                     onChange={(e) =>
@@ -408,18 +406,18 @@ export default function PersonnelPage() {
                 </Grid>
               </>
             )}
-            <Grid item xs={12}>
+            <Grid size={12}>
               <TextField
                 fullWidth
                 size="small"
-                label="Full Name *"
+                label="Full name *"
                 value={form.fullName}
                 onChange={(e) =>
                   setForm((f) => ({ ...f, fullName: e.target.value }))
                 }
               />
             </Grid>
-            <Grid item xs={12}>
+            <Grid size={12}>
               <TextField
                 fullWidth
                 size="small"
@@ -430,7 +428,7 @@ export default function PersonnelPage() {
                 }
               />
             </Grid>
-            <Grid item xs={6}>
+            <Grid size={6}>
               <TextField
                 fullWidth
                 size="small"
@@ -441,7 +439,7 @@ export default function PersonnelPage() {
                 }
               />
             </Grid>
-            <Grid item xs={6}>
+            <Grid size={6}>
               <FormControl fullWidth size="small">
                 <InputLabel>Role</InputLabel>
                 <Select
@@ -459,7 +457,7 @@ export default function PersonnelPage() {
                 </Select>
               </FormControl>
             </Grid>
-            <Grid item xs={6}>
+            <Grid size={6}>
               <TextField
                 fullWidth
                 size="small"
@@ -470,7 +468,7 @@ export default function PersonnelPage() {
                 }
               />
             </Grid>
-            <Grid item xs={6}>
+            <Grid size={6}>
               <TextField
                 fullWidth
                 size="small"
@@ -499,6 +497,7 @@ export default function PersonnelPage() {
           </Button>
         </DialogActions>
       </Dialog>
+      <Snackbar open={Boolean(message)} autoHideDuration={3500} onClose={() => setMessage(null)} anchorOrigin={{ vertical: "bottom", horizontal: "center" }}><Alert severity={message?.severity || "info"} onClose={() => setMessage(null)}>{message?.text}</Alert></Snackbar>
     </Box>
   );
 }

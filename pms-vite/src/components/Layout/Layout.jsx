@@ -1,339 +1,131 @@
 import { useState } from "react";
-import { useNavigate, useLocation, Outlet } from "react-router-dom";
+import { NavLink, Outlet, useLocation, useNavigate } from "react-router";
+import { useDispatch, useSelector } from "react-redux";
 import {
-  Box,
-  List,
-  ListItem,
-  ListItemButton,
-  ListItemIcon,
-  ListItemText,
-  Typography,
-  Avatar,
-  IconButton,
-  Menu,
-  MenuItem,
-  Divider,
-  Tooltip,
+  AppBar, Avatar, Badge, Box, Button, Divider, Drawer, IconButton, List,
+  ListItemButton, ListItemIcon, ListItemText, Menu, MenuItem, Toolbar,
+  Tooltip, Typography, useMediaQuery, useTheme,
 } from "@mui/material";
 import {
-  DashboardOutlined,
-  AccountTreeOutlined,
-  ViewKanbanOutlined,
-  PeopleOutlined,
-  Logout,
-  MenuOpen,
-  Menu as MenuIcon,
-  KeyboardArrowDown,
+  AccountTreeOutlined, DashboardOutlined, Logout, Menu as MenuIcon,
+  NotificationsOutlined, PeopleOutlined, ViewKanbanOutlined,
 } from "@mui/icons-material";
-import useAuthStore from "../../store/authStore";
-import { authApi } from "../../services/api";
-import { avatarColor, getInitials, ROLE_MAP } from "../../utils/helpers";
+import { loggedOut, selectCurrentUser } from "../../store/authSlice";
+import {
+  api, useGetNotificationsQuery, useGetUnreadNotificationCountQuery,
+  useLogoutMutation, useMarkAllNotificationsReadMutation, useMarkNotificationReadMutation,
+} from "../../services/api";
+import { avatarColor, getInitials } from "../../utils/helpers";
 
-const W_OPEN = 245;
-const W_MINI = 60;
-
+const COLLAPSED_WIDTH = 76;
+const EXPANDED_WIDTH = 256;
 const NAV = [
   { path: "/dashboard", label: "Dashboard", icon: DashboardOutlined },
   { path: "/projects", label: "Projects", icon: AccountTreeOutlined },
   { path: "/kanban", label: "Kanban", icon: ViewKanbanOutlined },
-  { path: "/personnel", label: "Personnel", icon: PeopleOutlined },
+  { path: "/personnel", label: "People", icon: PeopleOutlined },
 ];
 
+function Brand({ expanded }) {
+  return (
+    <Box sx={{ height: 64, display: "flex", alignItems: "center", justifyContent: expanded ? "flex-start" : "center", gap: expanded ? 1.25 : 0, px: expanded ? 2.25 : 0, transition: "padding 220ms ease, gap 220ms ease" }}>
+      <Box sx={{ width: 32, height: 32, minWidth: 32, flexShrink: 0, borderRadius: 2, bgcolor: "primary.main", display: "grid", placeItems: "center", color: "white", fontWeight: 800 }}>A</Box>
+      <Box sx={{ width: expanded ? 168 : 0, overflow: "hidden", opacity: expanded ? 1 : 0, transform: expanded ? "translateX(0)" : "translateX(-8px)", transition: "width 220ms ease, opacity 180ms ease, transform 220ms ease", whiteSpace: "nowrap" }}><Typography fontWeight={700} lineHeight={1.2}>Astra</Typography><Typography variant="caption" color="text.secondary">Project Management</Typography></Box>
+    </Box>
+  );
+}
+
 export default function Layout() {
-  const navigate = useNavigate();
+  const theme = useTheme();
+  const desktop = useMediaQuery(theme.breakpoints.up("md"));
   const location = useLocation();
-  const { user, logout } = useAuthStore();
-  const [mini, setMini] = useState(false);
-  const [anchorEl, setAnchorEl] = useState(null);
+  const navigate = useNavigate();
+  const dispatch = useDispatch();
+  const user = useSelector(selectCurrentUser);
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [drawerExpanded, setDrawerExpanded] = useState(false);
+  const [userAnchor, setUserAnchor] = useState(null);
+  const [notificationAnchor, setNotificationAnchor] = useState(null);
+  const [logoutRequest] = useLogoutMutation();
+  const [markRead] = useMarkNotificationReadMutation();
+  const [markAllRead] = useMarkAllNotificationsReadMutation();
+  const { data: unread } = useGetUnreadNotificationCountQuery(undefined, { pollingInterval: 30000, skipPollingIfUnfocused: true });
+  const { data: notificationData } = useGetNotificationsQuery({ pageSize: 6 });
+  const notifications = notificationData?.items || [];
+  const activeLabel = NAV.find((item) => location.pathname.startsWith(item.path))?.label || (location.pathname === "/notifications" ? "Notifications" : "Project Management");
 
   const handleLogout = async () => {
-    setAnchorEl(null);
-    try {
-      await authApi.logout();
-    } catch {}
-    logout();
+    setUserAnchor(null);
+    try { await logoutRequest().unwrap(); } catch { /* local logout still applies */ }
+    dispatch(loggedOut());
+    dispatch(api.util.resetApiState());
     navigate("/login", { replace: true });
   };
 
-  const activeLabel =
-    NAV.find((n) => location.pathname.startsWith(n.path))?.label || "";
+  const openNotification = async (item) => {
+    if (!item.isRead) await markRead(item.id);
+    setNotificationAnchor(null);
+    if (item.route) navigate(item.route);
+  };
+
+  const drawer = (
+    <Box sx={{ height: "100%", display: "flex", flexDirection: "column" }}>
+      <Brand expanded={!desktop || drawerExpanded} />
+      <Divider />
+      <List sx={{ px: 1.25, py: 2, flex: 1 }}>
+        {NAV.map(({ path, label, icon: Icon }) => (
+          <ListItemButton key={path} component={NavLink} to={path} onClick={() => setMobileOpen(false)}
+            selected={location.pathname.startsWith(path)} sx={{ mb: 0.5, borderRadius: 2 }}>
+            <Tooltip title={!drawerExpanded && desktop ? label : ""} placement="right">
+              <ListItemIcon sx={{ minWidth: 40 }}><Icon fontSize="small" /></ListItemIcon>
+            </Tooltip>
+            <ListItemText primary={label} primaryTypographyProps={{ fontSize: 14, fontWeight: 600, noWrap: true }} sx={{ opacity: !desktop || drawerExpanded ? 1 : 0, transition: "opacity 160ms ease" }} />
+          </ListItemButton>
+        ))}
+      </List>
+      <Divider />
+      <Button onClick={(event) => setUserAnchor(event.currentTarget)} sx={{ m: 1.25, p: 1, justifyContent: "flex-start", color: "text.primary", textAlign: "left" }}>
+        <Avatar sx={{ width: 34, height: 34, mr: 1.25, bgcolor: avatarColor(user?.fullName), fontSize: 12 }}>{getInitials(user?.fullName || user?.username)}</Avatar>
+        <Box sx={{ minWidth: 0, opacity: !desktop || drawerExpanded ? 1 : 0, transition: "opacity 160ms ease", whiteSpace: "nowrap" }}><Typography fontSize={13} fontWeight={700} noWrap>{user?.fullName}</Typography><Typography variant="caption" color="text.secondary">{user?.role}</Typography></Box>
+      </Button>
+    </Box>
+  );
 
   return (
-    <Box
-      sx={{
-        display: "flex",
-        height: "100vh",
-        overflow: "hidden",
-        bgcolor: "#F8F9FA",
-      }}
-    >
-      {/* ── Sidebar ────────────────────────────────────────────── */}
-      <Box
-        sx={{
-          width: mini ? W_MINI : W_OPEN,
-          transition: "width 220ms cubic-bezier(.4,0,.2,1)",
-          flexShrink: 0,
-          bgcolor: "#fff",
-          borderRight: "1px solid #E8EAED",
-          display: "flex",
-          flexDirection: "column",
-          overflow: "hidden",
-        }}
-      >
-        {/* Top: logo + toggle */}
-        <Box
-          sx={{
-            height: 56,
-            px: mini ? 0 : 1.5,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: mini ? "center" : "space-between",
-            flexShrink: 0,
-            gap: 1,
-          }}
-        >
-          {!mini && (
-            <Box
-              sx={{ display: "flex", alignItems: "center", gap: 1, px: 0.5 }}
-            >
-              <svg width="22" height="22" viewBox="0 0 22 22" fill="none">
-                <rect width="22" height="22" rx="4" fill="#1A73E8" />
-                <rect x="5" y="6" width="4" height="10" rx="0.5" fill="white" />
-                <rect x="12" y="6" width="5" height="4" rx="0.5" fill="white" />
-                <rect
-                  x="12"
-                  y="12"
-                  width="5"
-                  height="4"
-                  rx="0.5"
-                  fill="white"
-                  opacity="0.7"
-                />
-              </svg>
-              <Typography
-                sx={{
-                  fontSize: "0.9375rem",
-                  fontWeight: 500,
-                  color: "#202124",
-                  fontFamily: "'Google Sans','Roboto',sans-serif",
-                  whiteSpace: "nowrap",
-                }}
-              >
-                Astra Project Manager
-              </Typography>
-            </Box>
-          )}
-          <Tooltip
-            title={mini ? "Expand menu" : "Collapse menu"}
-            placement="right"
-          >
-            <IconButton
-              size="small"
-              onClick={() => setMini((v) => !v)}
-              sx={{
-                color: "#5F6368",
-                borderRadius: 1.5,
-                "&:hover": { bgcolor: "#F1F3F4" },
-              }}
-            >
-              {mini ? (
-                <MenuIcon sx={{ fontSize: 20 }} />
-              ) : (
-                <MenuOpen sx={{ fontSize: 20 }} />
-              )}
-            </IconButton>
-          </Tooltip>
-        </Box>
-
-        {/* Nav items */}
-        <List sx={{ px: mini ? 0.5 : 1, flex: 1, py: 0.5 }} disablePadding>
-          {NAV.map(({ path, label, icon: Icon }) => {
-            const active = location.pathname.startsWith(path);
-            return (
-              <ListItem key={path} disablePadding sx={{ mb: 0.25 }}>
-                <Tooltip
-                  title={mini ? label : ""}
-                  placement="right"
-                  arrow={false}
-                >
-                  <ListItemButton
-                    onClick={() => navigate(path)}
-                    sx={{
-                      minHeight: 40,
-                      borderRadius: mini ? "12px" : "0 24px 24px 0",
-                      mr: mini ? 0 : -1,
-                      px: mini ? 0 : 1.75,
-                      justifyContent: mini ? "center" : "flex-start",
-                      bgcolor: active ? "#E8F0FE" : "transparent",
-                      "&:hover": { bgcolor: active ? "#D2E3FC" : "#F1F3F4" },
-                    }}
-                  >
-                    <ListItemIcon
-                      sx={{
-                        minWidth: mini ? 0 : 36,
-                        color: active ? "#1A73E8" : "#5F6368",
-                        justifyContent: "center",
-                      }}
-                    >
-                      <Icon sx={{ fontSize: 20 }} />
-                    </ListItemIcon>
-                    {!mini && (
-                      <ListItemText
-                        primary={label}
-                        primaryTypographyProps={{
-                          fontSize: "0.875rem",
-                          fontWeight: active ? 600 : 400,
-                          color: active ? "#1A73E8" : "#202124",
-                          fontFamily: "'Google Sans','Roboto',sans-serif",
-                        }}
-                      />
-                    )}
-                  </ListItemButton>
-                </Tooltip>
-              </ListItem>
-            );
-          })}
-        </List>
-
-        {/* User row */}
-        <Box sx={{ borderTop: "1px solid #E8EAED", p: mini ? 0.75 : 1.25 }}>
-          <Tooltip title={mini ? user?.fullName : ""} placement="right">
-            <Box
-              onClick={(e) => setAnchorEl(e.currentTarget)}
-              sx={{
-                display: "flex",
-                alignItems: "center",
-                gap: 1,
-                p: 0.75,
-                borderRadius: 2,
-                cursor: "pointer",
-                justifyContent: mini ? "center" : "flex-start",
-                "&:hover": { bgcolor: "#F1F3F4" },
-              }}
-            >
-              <Avatar
-                sx={{
-                  width: 28,
-                  height: 28,
-                  flexShrink: 0,
-                  bgcolor: avatarColor(user?.fullName || ""),
-                  fontSize: 11,
-                  fontWeight: 700,
-                }}
-              >
-                {getInitials(user?.fullName || user?.username || "")}
-              </Avatar>
-              {!mini && (
-                <>
-                  <Box sx={{ minWidth: 0, flex: 1 }}>
-                    <Typography
-                      sx={{
-                        fontSize: "0.8125rem",
-                        fontWeight: 500,
-                        color: "#202124",
-                        lineHeight: 1.4,
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        whiteSpace: "nowrap",
-                      }}
-                    >
-                      {user?.fullName}
-                    </Typography>
-                    <Typography
-                      sx={{
-                        fontSize: "0.6875rem",
-                        color: "#5F6368",
-                        lineHeight: 1.3,
-                      }}
-                    >
-                      {user?.role}
-                    </Typography>
-                  </Box>
-                  <KeyboardArrowDown
-                    sx={{ fontSize: 16, color: "#9AA0A6", flexShrink: 0 }}
-                  />
-                </>
-              )}
-            </Box>
-          </Tooltip>
-        </Box>
+    <Box sx={{ minHeight: "100vh", bgcolor: "background.default" }}>
+      <Drawer variant={desktop ? "permanent" : "temporary"} open={desktop || mobileOpen} onClose={() => setMobileOpen(false)}
+        onMouseEnter={() => desktop && setDrawerExpanded(true)} onMouseLeave={() => desktop && setDrawerExpanded(false)}
+        ModalProps={{ keepMounted: true }} sx={{ "& .MuiDrawer-paper": { width: desktop ? (drawerExpanded ? EXPANDED_WIDTH : COLLAPSED_WIDTH) : EXPANDED_WIDTH, boxSizing: "border-box", borderRightColor: "divider", overflowX: "hidden", transition: theme.transitions.create("width", { duration: theme.transitions.duration.shorter }), boxShadow: desktop && drawerExpanded ? "8px 0 24px rgba(15, 23, 42, 0.12)" : "none" } }}>{drawer}</Drawer>
+      <Box sx={{ ml: { md: `${COLLAPSED_WIDTH}px` }, minWidth: 0 }}>
+        <AppBar position="sticky" color="inherit" elevation={0} sx={{ borderBottom: 1, borderColor: "divider" }}>
+          <Toolbar sx={{ minHeight: "64px !important", px: { xs: 1.5, sm: 3 } }}>
+            {!desktop && <IconButton onClick={() => setMobileOpen(true)} sx={{ mr: 1 }}><MenuIcon /></IconButton>}
+            <Typography sx={{ flex: 1, fontWeight: 700 }}>{activeLabel}</Typography>
+            <Tooltip title="Notifications">
+              <IconButton onClick={(event) => setNotificationAnchor(event.currentTarget)}><Badge badgeContent={unread?.count || 0} color="error"><NotificationsOutlined /></Badge></IconButton>
+            </Tooltip>
+            {!desktop && <Avatar onClick={(event) => setUserAnchor(event.currentTarget)} sx={{ ml: 1, width: 32, height: 32, bgcolor: avatarColor(user?.fullName), fontSize: 11, cursor: "pointer" }}>{getInitials(user?.fullName)}</Avatar>}
+          </Toolbar>
+        </AppBar>
+        <Box component="main" sx={{ p: { xs: 1.5, sm: 2.5, lg: 3 }, width: "100%", minWidth: 0 }}><Outlet /></Box>
       </Box>
 
-      {/* User menu */}
-      <Menu
-        anchorEl={anchorEl}
-        open={Boolean(anchorEl)}
-        onClose={() => setAnchorEl(null)}
-        PaperProps={{
-          sx: {
-            minWidth: 210,
-            borderRadius: 2,
-            boxShadow: "0 4px 20px rgba(0,0,0,0.12)",
-            border: "1px solid #E8EAED",
-            mt: 0.5,
-          },
-        }}
-        transformOrigin={{ horizontal: "left", vertical: "bottom" }}
-        anchorOrigin={{ horizontal: "left", vertical: "top" }}
-      >
-        <Box sx={{ px: 2, py: 1.25 }}>
-          <Typography
-            sx={{ fontWeight: 500, fontSize: "0.875rem", color: "#202124" }}
-          >
-            {user?.fullName}
-          </Typography>
-          <Typography sx={{ fontSize: "0.75rem", color: "#5F6368" }}>
-            {user?.email}
-          </Typography>
-        </Box>
-        <Divider sx={{ borderColor: "#E8EAED" }} />
-        <MenuItem onClick={handleLogout} sx={{ gap: 1.5, py: 1 }}>
-          <Logout sx={{ fontSize: 18, color: "#5F6368" }} />
-          <Typography sx={{ fontSize: "0.875rem", color: "#202124" }}>
-            Sign out
-          </Typography>
-        </MenuItem>
+      <Menu anchorEl={userAnchor} open={Boolean(userAnchor)} onClose={() => setUserAnchor(null)} PaperProps={{ sx: { minWidth: 220 } }}>
+        <Box sx={{ px: 2, py: 1.25 }}><Typography fontWeight={700}>{user?.fullName}</Typography><Typography variant="caption" color="text.secondary">{user?.email}</Typography></Box>
+        <Divider /><MenuItem onClick={handleLogout}><Logout fontSize="small" sx={{ mr: 1.5 }} />Sign out</MenuItem>
       </Menu>
 
-      {/* ── Main area ──────────────────────────────────────────── */}
-      <Box
-        sx={{
-          flex: 1,
-          display: "flex",
-          flexDirection: "column",
-          overflow: "hidden",
-          minWidth: 0,
-        }}
-      >
-        {/* Top bar */}
-        <Box
-          sx={{
-            height: 56,
-            flexShrink: 0,
-            bgcolor: "#fff",
-            borderBottom: "1px solid #E8EAED",
-            display: "flex",
-            alignItems: "center",
-            px: 3,
-          }}
-        >
-          <Typography
-            sx={{
-              fontSize: "1.0625rem",
-              fontWeight: 500,
-              color: "#202124",
-              fontFamily: "'Google Sans','Roboto',sans-serif",
-            }}
-          >
-            {activeLabel}
-          </Typography>
-        </Box>
-
-        {/* Scrollable content */}
-        <Box sx={{ flex: 1, overflow: "auto", p: 3 }}>
-          <Outlet />
-        </Box>
-      </Box>
+      <Menu anchorEl={notificationAnchor} open={Boolean(notificationAnchor)} onClose={() => setNotificationAnchor(null)} PaperProps={{ sx: { width: { xs: "calc(100vw - 24px)", sm: 390 }, maxHeight: 520 } }}>
+        <Box sx={{ px: 2, py: 1.25, display: "flex", alignItems: "center", justifyContent: "space-between" }}><Typography fontWeight={700}>Notifications</Typography>{(unread?.count || 0) > 0 && <Button size="small" onClick={() => markAllRead()}>Mark all read</Button>}</Box>
+        <Divider />
+        {notifications.length === 0 ? <Typography color="text.secondary" textAlign="center" sx={{ py: 4 }}>No notifications</Typography> : notifications.map((item) => (
+          <MenuItem key={item.id} onClick={() => openNotification(item)} sx={{ whiteSpace: "normal", alignItems: "flex-start", gap: 1.25, py: 1.25, bgcolor: item.isRead ? "transparent" : "action.hover" }}>
+            <Box sx={{ width: 8, height: 8, borderRadius: "50%", bgcolor: item.isRead ? "transparent" : "primary.main", mt: 0.75, flexShrink: 0 }} />
+            <Box><Typography fontSize={13} fontWeight={700}>{item.title}</Typography><Typography fontSize={12} color="text.secondary">{item.message}</Typography></Box>
+          </MenuItem>
+        ))}
+        <Divider /><MenuItem onClick={() => { setNotificationAnchor(null); navigate("/notifications"); }} sx={{ justifyContent: "center", color: "primary.main", fontSize: 13 }}>View all notifications</MenuItem>
+      </Menu>
     </Box>
   );
 }

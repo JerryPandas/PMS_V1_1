@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { useNavigate, useLocation } from "react-router-dom";
+import { useNavigate, useLocation } from "react-router";
+import { useDispatch } from "react-redux";
 import {
   Box,
   TextField,
@@ -11,12 +12,15 @@ import {
   CircularProgress,
 } from "@mui/material";
 import { Visibility, VisibilityOff } from "@mui/icons-material";
-import { authApi } from "../services/api";
-import useAuthStore from "../store/authStore";
+import { useLoginMutation, useRegisterMutation } from "../services/api";
+import { credentialsReceived } from "../store/authSlice";
 
 export default function AuthPage({ mode = "login" }) {
   const navigate = useNavigate();
-  const { login } = useAuthStore();
+  const location = useLocation();
+  const dispatch = useDispatch();
+  const [loginRequest] = useLoginMutation();
+  const [registerRequest] = useRegisterMutation();
   const isLogin = mode === "login";
 
   const [form, setForm] = useState({
@@ -44,32 +48,27 @@ export default function AuthPage({ mode = "login" }) {
     setLoading(true);
     try {
       if (isLogin) {
-        const { data } = await authApi.login({
+        const data = await loginRequest({
           username: form.username,
           password: form.password,
-        });
-        if (data.success) {
-          login(data.data.token, data.data.refreshToken, data.data.user);
-          navigate("/dashboard", { replace: true });
-        } else {
-          setError(data.message || "Incorrect username or password");
-        }
+        }).unwrap();
+        dispatch(credentialsReceived({
+          ...data,
+          refreshTokenExpiresAt: new Date(data.refreshTokenExpiresAt).getTime(),
+        }));
+        navigate(location.state?.from || "/dashboard", { replace: true });
       } else {
-        const { data } = await authApi.register({
+        await registerRequest({
           username: form.username,
           password: form.password,
           email: form.email,
           fullName: form.fullName,
-        });
-        if (data.success) {
-          setSuccess("Account created — redirecting…");
-          setTimeout(() => navigate("/login"), 1400);
-        } else {
-          setError(data.message || "Registration failed");
-        }
+        }).unwrap();
+        setSuccess("Account created. Redirecting to sign in…");
+        setTimeout(() => navigate("/login"), 1000);
       }
     } catch (err) {
-      setError(err.response?.data?.message || "Something went wrong");
+      setError(err.data?.message || "Request failed. Please try again.");
     } finally {
       setLoading(false);
     }
@@ -145,7 +144,7 @@ export default function AuthPage({ mode = "login" }) {
                 letterSpacing: "0",
               }}
             >
-              Astra Project Manager
+              Astra Project Management
             </Typography>
           </Box>
 
@@ -158,7 +157,7 @@ export default function AuthPage({ mode = "login" }) {
               fontFamily: "'Google Sans', 'Roboto', sans-serif",
             }}
           >
-            {isLogin ? "Sign in" : "Create your account"}
+            {isLogin ? "Sign in" : "Create account"}
           </Typography>
         </Box>
 
@@ -202,7 +201,7 @@ export default function AuthPage({ mode = "login" }) {
             {!isLogin && (
               <TextField
                 fullWidth
-                label="Email address"
+                label="Email"
                 type="email"
                 value={form.email}
                 onChange={set("email")}
@@ -284,7 +283,7 @@ export default function AuthPage({ mode = "login" }) {
                   "&:hover": { bgcolor: "rgba(26,115,232,0.06)" },
                 }}
               >
-                {isLogin ? "Create account" : "Sign in instead"}
+                {isLogin ? "Create account" : "Back to sign in"}
               </Button>
 
               <Button
@@ -309,9 +308,9 @@ export default function AuthPage({ mode = "login" }) {
                 {loading ? (
                   <CircularProgress size={18} sx={{ color: "#fff" }} />
                 ) : isLogin ? (
-                  "Sign in"
+                    "Sign in"
                 ) : (
-                  "Create"
+                    "Create account"
                 )}
               </Button>
             </Box>

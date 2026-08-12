@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { useParams, useNavigate } from "react-router-dom";
+import { useState } from "react";
+import { useParams, useNavigate } from "react-router";
 import {
   Box,
   Typography,
@@ -29,9 +29,13 @@ import {
   TableContainer,
   TableHead,
   TableRow,
+  Snackbar,
+  Alert,
 } from "@mui/material";
-import { ArrowBack, Add, Edit, Delete } from "@mui/icons-material";
-import { projectsApi, usersApi } from "../services/api";
+import { ArrowBack, Add, Edit, Delete, ChatBubbleOutline } from "@mui/icons-material";
+import { useAddCommentMutation, useCreateSubItemMutation, useDeleteSubItemMutation, useGetProjectQuery, useGetUsersQuery, useUpdateSubItemMutation } from "../services/api";
+import { useSelector } from "react-redux";
+import { selectCurrentUser } from "../store/authSlice";
 import {
   STATUS_MAP,
   PRIORITY_MAP,
@@ -56,32 +60,22 @@ const INIT_SUB = {
 export default function ProjectDetailPage() {
   const { id } = useParams();
   const navigate = useNavigate();
-  const [project, setProject] = useState(null);
-  const [users, setUsers] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const currentUser = useSelector(selectCurrentUser);
   const [subDialog, setSubDialog] = useState(false);
   const [editSub, setEditSub] = useState(null);
   const [form, setForm] = useState(INIT_SUB);
   const [saving, setSaving] = useState(false);
   const [tagInput, setTagInput] = useState("");
-
-  const load = async () => {
-    setLoading(true);
-    try {
-      const [pRes, uRes] = await Promise.all([
-        projectsApi.getById(id),
-        usersApi.getAll({ pageSize: 100 }),
-      ]);
-      setProject(pRes.data.data);
-      setUsers(uRes.data.data?.items || []);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    load();
-  }, [id]);
+  const [message, setMessage] = useState(null);
+  const [commentTask, setCommentTask] = useState(null);
+  const [commentText, setCommentText] = useState("");
+  const { data: project, isLoading: loading, isError } = useGetProjectQuery(id);
+  const { data: userData } = useGetUsersQuery({ pageSize: 100 });
+  const [createSubItem] = useCreateSubItemMutation();
+  const [updateSubItem] = useUpdateSubItemMutation();
+  const [deleteSubItem] = useDeleteSubItemMutation();
+  const [addComment, { isLoading: commenting }] = useAddCommentMutation();
+  const users = userData?.items || [];
 
   const openCreate = () => {
     setEditSub(null);
@@ -113,12 +107,12 @@ export default function ProjectDetailPage() {
         assigneeId: form.assigneeId || null,
         order: editSub?.order || 0,
       };
-      if (editSub) await projectsApi.updateSubItem(id, editSub.id, payload);
-      else await projectsApi.createSubItem(id, payload);
+      if (editSub) await updateSubItem({ projectId: Number(id), subId: editSub.id, ...payload }).unwrap();
+      else await createSubItem({ projectId: Number(id), ...payload }).unwrap();
       setSubDialog(false);
-      load();
+      setMessage({ severity: "success", text: editSub ? "Task updated" : "Task created" });
     } catch (err) {
-      alert(err.response?.data?.message || "Save failed");
+      setMessage({ severity: "error", text: err.data?.message || "Unable to save task" });
     } finally {
       setSaving(false);
     }
@@ -126,8 +120,20 @@ export default function ProjectDetailPage() {
 
   const handleDeleteSub = async (subId) => {
     if (!confirm("Delete this task?")) return;
-    await projectsApi.deleteSubItem(id, subId);
-    load();
+    try { await deleteSubItem({ projectId: Number(id), subId }).unwrap(); setMessage({ severity: "success", text: "Task deleted" }); }
+    catch (err) { setMessage({ severity: "error", text: err.data?.message || "Unable to delete task" }); }
+  };
+
+  const handleAddComment = async () => {
+    if (!commentText.trim()) return;
+    try {
+      await addComment({ projectId: Number(id), subId: commentTask.id, content: commentText.trim() }).unwrap();
+      setCommentTask(null);
+      setCommentText("");
+      setMessage({ severity: "success", text: "Comment added" });
+    } catch (err) {
+      setMessage({ severity: "error", text: err.data?.message || "Unable to add comment" });
+    }
   };
 
   if (loading)
@@ -136,7 +142,9 @@ export default function ProjectDetailPage() {
         <CircularProgress />
       </Box>
     );
-  if (!project) return <Typography>Project not found</Typography>;
+  if (isError || !project) return <Typography>Project not found or access denied</Typography>;
+
+  const canManage = currentUser?.role === "Admin" || (currentUser?.role === "Manager" && project.managerId === currentUser.id);
 
   const statusInfo = STATUS_MAP[project.status] || {};
   const priorityInfo = PRIORITY_MAP[project.priority] || {};
@@ -154,7 +162,7 @@ export default function ProjectDetailPage() {
   return (
     <Box>
       {/* Header */}
-      <Box sx={{ display: "flex", alignItems: "flex-start", gap: 2, mb: 3 }}>
+      <Box sx={{ display: "flex", alignItems: "flex-start", gap: 2, mb: 3, flexWrap: "wrap" }}>
         <IconButton onClick={() => navigate("/projects")}>
           <ArrowBack />
         </IconButton>
@@ -193,18 +201,18 @@ export default function ProjectDetailPage() {
             </Typography>
           )}
         </Box>
-        <Button variant="contained" startIcon={<Add />} onClick={openCreate}>
-          Add Task
-        </Button>
+        {canManage && <Button variant="contained" startIcon={<Add />} onClick={openCreate}>
+          Add task
+        </Button>}
       </Box>
 
       {/* Info Cards */}
       <Grid container spacing={2} mb={3}>
-        <Grid item xs={12} md={8}>
+        <Grid size={{ xs: 12, md: 8 }}>
           <Card>
             <CardContent>
               <Grid container spacing={3}>
-                <Grid item xs={6} sm={3}>
+                <Grid size={{ xs: 6, sm: 3 }}>
                   <Typography variant="caption" color="text.secondary">
                     Progress
                   </Typography>
@@ -226,25 +234,25 @@ export default function ProjectDetailPage() {
                     </Typography>
                   </Box>
                 </Grid>
-                <Grid item xs={6} sm={3}>
+                <Grid size={{ xs: 6, sm: 3 }}>
                   <Typography variant="caption" color="text.secondary">
-                    Total Tasks
+                    Total tasks
                   </Typography>
                   <Typography fontWeight={700} fontSize={20} mt={0.5}>
                     {project.subItems?.length || 0}
                   </Typography>
                 </Grid>
-                <Grid item xs={6} sm={3}>
+                <Grid size={{ xs: 6, sm: 3 }}>
                   <Typography variant="caption" color="text.secondary">
-                    Start Date
+                    Start date
                   </Typography>
                   <Typography fontWeight={600} fontSize={14} mt={0.5}>
                     {formatDate(project.startDate)}
                   </Typography>
                 </Grid>
-                <Grid item xs={6} sm={3}>
+                <Grid size={{ xs: 6, sm: 3 }}>
                   <Typography variant="caption" color="text.secondary">
-                    Due Date
+                   Due date
                   </Typography>
                   <Typography fontWeight={600} fontSize={14} mt={0.5}>
                     {formatDate(project.endDate)}
@@ -254,7 +262,7 @@ export default function ProjectDetailPage() {
             </CardContent>
           </Card>
         </Grid>
-        <Grid item xs={12} md={4}>
+        <Grid size={{ xs: 12, md: 4 }}>
           <Card sx={{ height: "100%" }}>
             <CardContent>
               <Typography variant="caption" color="text.secondary">
@@ -284,7 +292,7 @@ export default function ProjectDetailPage() {
                 </Typography>
               </Box>
               <Typography variant="caption" color="text.secondary">
-                Members ({project.members?.length || 0})
+                Project Members ({project.members?.length || 0})
               </Typography>
               <AvatarGroup
                 max={6}
@@ -321,7 +329,7 @@ export default function ProjectDetailPage() {
             <Typography variant="h6" fontWeight={600}>
               Tasks
             </Typography>
-            <Box sx={{ display: "flex", gap: 1 }}>
+            <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap" }}>
               {Object.entries(SUB_STATUS_MAP).map(([k, v]) => (
                 <Chip
                   key={k}
@@ -345,13 +353,14 @@ export default function ProjectDetailPage() {
                     },
                   }}
                 >
-                  <TableCell>Task #</TableCell>
+                  <TableCell>Task ID</TableCell>
                   <TableCell>Title</TableCell>
                   <TableCell>Status</TableCell>
                   <TableCell>Priority</TableCell>
                   <TableCell>Assignee</TableCell>
-                  <TableCell>Due Date</TableCell>
+                  <TableCell>Due date</TableCell>
                   <TableCell>Tags</TableCell>
+                  <TableCell>Comments</TableCell>
                   <TableCell align="right">Actions</TableCell>
                 </TableRow>
               </TableHead>
@@ -359,11 +368,11 @@ export default function ProjectDetailPage() {
                 {(!sortedSubs || sortedSubs.length === 0) && (
                   <TableRow>
                     <TableCell
-                      colSpan={8}
+                      colSpan={9}
                       align="center"
                       sx={{ py: 6, color: "text.secondary" }}
                     >
-                      No tasks yet. Click "Add Task" to get started.
+                      No tasks found
                     </TableCell>
                   </TableRow>
                 )}
@@ -477,17 +486,22 @@ export default function ProjectDetailPage() {
                           ))}
                         </Box>
                       </TableCell>
+                      <TableCell>
+                        <Button size="small" startIcon={<ChatBubbleOutline />} onClick={() => { setCommentTask(sub); setCommentText(""); }}>
+                          {sub.comments?.length || 0}
+                        </Button>
+                      </TableCell>
                       <TableCell align="right">
-                        <IconButton size="small" onClick={() => openEdit(sub)}>
+                        {(canManage || sub.assigneeId === currentUser?.id) && <IconButton size="small" onClick={() => openEdit(sub)}>
                           <Edit fontSize="small" />
-                        </IconButton>
-                        <IconButton
+                        </IconButton>}
+                        {canManage && <IconButton
                           size="small"
                           color="error"
                           onClick={() => handleDeleteSub(sub.id)}
                         >
                           <Delete fontSize="small" />
-                        </IconButton>
+                        </IconButton>}
                       </TableCell>
                     </TableRow>
                   );
@@ -512,7 +526,7 @@ export default function ProjectDetailPage() {
         </DialogTitle>
         <DialogContent dividers>
           <Grid container spacing={2} sx={{ pt: 1 }}>
-            <Grid item xs={12}>
+            <Grid size={12}>
               <TextField
                 fullWidth
                 size="small"
@@ -523,7 +537,7 @@ export default function ProjectDetailPage() {
                 }
               />
             </Grid>
-            <Grid item xs={12}>
+            <Grid size={12}>
               <TextField
                 fullWidth
                 size="small"
@@ -536,7 +550,7 @@ export default function ProjectDetailPage() {
                 }
               />
             </Grid>
-            <Grid item xs={6}>
+            <Grid size={6}>
               <FormControl fullWidth size="small">
                 <InputLabel>Status</InputLabel>
                 <Select
@@ -554,7 +568,7 @@ export default function ProjectDetailPage() {
                 </Select>
               </FormControl>
             </Grid>
-            <Grid item xs={6}>
+            <Grid size={6}>
               <FormControl fullWidth size="small">
                 <InputLabel>Priority</InputLabel>
                 <Select
@@ -572,7 +586,7 @@ export default function ProjectDetailPage() {
                 </Select>
               </FormControl>
             </Grid>
-            <Grid item xs={12}>
+            <Grid size={12}>
               <FormControl fullWidth size="small">
                 <InputLabel>Assignee</InputLabel>
                 <Select
@@ -591,11 +605,11 @@ export default function ProjectDetailPage() {
                 </Select>
               </FormControl>
             </Grid>
-            <Grid item xs={6}>
+            <Grid size={6}>
               <TextField
                 fullWidth
                 size="small"
-                label="Start Date"
+                label="Start date"
                 type="date"
                 value={form.startDate}
                 onChange={(e) =>
@@ -604,11 +618,11 @@ export default function ProjectDetailPage() {
                 InputLabelProps={{ shrink: true }}
               />
             </Grid>
-            <Grid item xs={6}>
+            <Grid size={6}>
               <TextField
                 fullWidth
                 size="small"
-                label="Due Date"
+                label="Due date"
                 type="date"
                 value={form.dueDate}
                 onChange={(e) =>
@@ -617,7 +631,7 @@ export default function ProjectDetailPage() {
                 InputLabelProps={{ shrink: true }}
               />
             </Grid>
-            <Grid item xs={12}>
+            <Grid size={12}>
               <TextField
                 fullWidth
                 size="small"
@@ -670,6 +684,24 @@ export default function ProjectDetailPage() {
           </Button>
         </DialogActions>
       </Dialog>
+      <Dialog open={Boolean(commentTask)} onClose={() => setCommentTask(null)} maxWidth="sm" fullWidth>
+        <DialogTitle>Task Comments · {commentTask?.subNo}</DialogTitle>
+        <DialogContent dividers>
+          <Box sx={{ maxHeight: 260, overflowY: "auto", mb: 2 }}>
+            {(commentTask?.comments || []).length === 0 ? (
+              <Typography color="text.secondary" textAlign="center" sx={{ py: 3 }}>No comments yet</Typography>
+            ) : (commentTask?.comments || []).map((comment) => (
+              <Box key={comment.id} sx={{ mb: 1.5 }}>
+                <Typography fontSize={13} fontWeight={700}>{comment.author?.fullName || "User"}</Typography>
+                <Typography variant="body2">{comment.content}</Typography>
+              </Box>
+            ))}
+          </Box>
+          <TextField fullWidth multiline minRows={3} label="Add a comment" value={commentText} onChange={(event) => setCommentText(event.target.value)} inputProps={{ maxLength: 2000 }} />
+        </DialogContent>
+        <DialogActions><Button onClick={() => setCommentTask(null)}>Cancel</Button><Button variant="contained" onClick={handleAddComment} disabled={!commentText.trim() || commenting}>Post comment</Button></DialogActions>
+      </Dialog>
+      <Snackbar open={Boolean(message)} autoHideDuration={3500} onClose={() => setMessage(null)} anchorOrigin={{ vertical: "bottom", horizontal: "center" }}><Alert severity={message?.severity || "info"} onClose={() => setMessage(null)}>{message?.text}</Alert></Snackbar>
     </Box>
   );
 }

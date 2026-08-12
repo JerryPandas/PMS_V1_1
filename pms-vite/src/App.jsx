@@ -1,71 +1,84 @@
-import { HashRouter, Routes, Route, Navigate } from "react-router-dom";
-import { ThemeProvider, CssBaseline } from "@mui/material";
-import theme from "./utils/theme";
-import useAuthStore from "./store/authStore";
-import { isRefreshTokenValid } from "./store/authStore";
-import Layout from "./components/Layout/Layout";
-import AuthPage from "./pages/AuthPage";
-import DashboardPage from "./pages/DashboardPage";
-import ProjectsPage from "./pages/ProjectsPage";
-import ProjectDetailPage from "./pages/ProjectDetailPage";
-import KanbanPage from "./pages/KanbanPage";
-import PersonnelPage from "./pages/PersonnelPage";
+import { lazy, Suspense } from "react";
+import { Navigate, Outlet, createHashRouter, useLocation } from "react-router";
+import { RouterProvider } from "react-router/dom";
+import { Box, Button, CircularProgress, Typography } from "@mui/material";
+import { useSelector } from "react-redux";
+import { selectIsAuthenticated } from "./store/authSlice";
 
-function RequireAuth({ children }) {
-  // Check refresh token validity (if expired → force login)
-  if (!isRefreshTokenValid()) return <Navigate to="/login" replace />;
-  return children;
+const Layout = lazy(() => import("./components/Layout/Layout"));
+const AuthPage = lazy(() => import("./pages/AuthPage"));
+const DashboardPage = lazy(() => import("./pages/DashboardPage"));
+const ProjectsPage = lazy(() => import("./pages/ProjectsPage"));
+const ProjectDetailPage = lazy(() => import("./pages/ProjectDetailPage"));
+const KanbanPage = lazy(() => import("./pages/KanbanPage"));
+const PersonnelPage = lazy(() => import("./pages/PersonnelPage"));
+const NotificationsPage = lazy(() => import("./pages/NotificationsPage"));
+
+function LoadingScreen() {
+  return <Box sx={{ minHeight: 240, display: "grid", placeItems: "center" }}><CircularProgress size={30} /></Box>;
 }
 
-function GuestOnly({ children }) {
-  if (isRefreshTokenValid()) return <Navigate to="/dashboard" replace />;
-  return children;
+function RequireAuth() {
+  const authenticated = useSelector(selectIsAuthenticated);
+  const location = useLocation();
+  return authenticated ? <Outlet /> : <Navigate to="/login" replace state={{ from: location.pathname }} />;
 }
+
+function GuestOnly() {
+  const authenticated = useSelector(selectIsAuthenticated);
+  return authenticated ? <Navigate to="/dashboard" replace /> : <Outlet />;
+}
+
+function RouteError() {
+  return (
+    <Box sx={{ minHeight: "100vh", display: "grid", placeItems: "center", p: 3, textAlign: "center" }}>
+      <Box>
+        <Typography variant="h4" fontWeight={700}>Page unavailable</Typography>
+        <Typography color="text.secondary" sx={{ my: 2 }}>Something went wrong while loading this page. Please try again.</Typography>
+        <Button variant="contained" onClick={() => window.location.reload()}>Reload page</Button>
+      </Box>
+    </Box>
+  );
+}
+
+function NotFound() {
+  return (
+    <Box sx={{ minHeight: 360, display: "grid", placeItems: "center", textAlign: "center" }}>
+      <Box><Typography variant="h2" fontWeight={700}>404</Typography><Typography color="text.secondary" sx={{ mb: 2 }}>Page not found</Typography><Button href="#/dashboard">Back to dashboard</Button></Box>
+    </Box>
+  );
+}
+
+const wrap = (element) => <Suspense fallback={<LoadingScreen />}>{element}</Suspense>;
+
+const router = createHashRouter([
+  {
+    element: <GuestOnly />,
+    children: [
+      { path: "/login", element: wrap(<AuthPage mode="login" />) },
+      { path: "/register", element: wrap(<AuthPage mode="register" />) },
+    ],
+  },
+  {
+    element: <RequireAuth />,
+    errorElement: <RouteError />,
+    children: [{
+      path: "/",
+      element: wrap(<Layout />),
+      children: [
+        { index: true, element: <Navigate to="/dashboard" replace /> },
+        { path: "dashboard", element: wrap(<DashboardPage />) },
+        { path: "projects", element: wrap(<ProjectsPage />) },
+        { path: "projects/:id", element: wrap(<ProjectDetailPage />) },
+        { path: "kanban", element: wrap(<KanbanPage />) },
+        { path: "personnel", element: wrap(<PersonnelPage />) },
+        { path: "notifications", element: wrap(<NotificationsPage />) },
+        { path: "*", element: <NotFound /> },
+      ],
+    }],
+  },
+]);
 
 export default function App() {
-  return (
-    <HashRouter>
-      <ThemeProvider theme={theme}>
-        <CssBaseline />
-        <Routes>
-          {/* Public routes */}
-          <Route
-            path="/login"
-            element={
-              <GuestOnly>
-                <AuthPage mode="login" />
-              </GuestOnly>
-            }
-          />
-          <Route
-            path="/register"
-            element={
-              <GuestOnly>
-                <AuthPage mode="register" />
-              </GuestOnly>
-            }
-          />
-
-          {/* Protected routes */}
-          <Route
-            path="/"
-            element={
-              <RequireAuth>
-                <Layout />
-              </RequireAuth>
-            }
-          >
-            <Route index element={<Navigate to="/dashboard" replace />} />
-            <Route path="dashboard" element={<DashboardPage />} />
-            <Route path="projects" element={<ProjectsPage />} />
-            <Route path="projects/:id" element={<ProjectDetailPage />} />
-            <Route path="kanban" element={<KanbanPage />} />
-            <Route path="personnel" element={<PersonnelPage />} />
-          </Route>
-
-          <Route path="*" element={<Navigate to="/dashboard" replace />} />
-        </Routes>
-      </ThemeProvider>
-    </HashRouter>
-  );
+  return <RouterProvider router={router} />;
 }

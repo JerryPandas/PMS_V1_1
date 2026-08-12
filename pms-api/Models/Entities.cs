@@ -21,6 +21,7 @@ public class User
     public ICollection<ProjectMember> ProjectMemberships { get; set; } = new List<ProjectMember>();
     public ICollection<SubItem> AssignedSubItems { get; set; } = new List<SubItem>();
     public ICollection<Comment> Comments { get; set; } = new List<Comment>();
+    public ICollection<Notification> Notifications { get; set; } = new List<Notification>();
 }
 
 public class Project
@@ -98,4 +99,20 @@ public class Attachment
     public long FileSize { get; set; }
     public string ContentType { get; set; } = string.Empty;
     public DateTime UploadedAt { get; set; } = DateTime.UtcNow;
+}
+
+public class Notification
+{
+    public long Id { get; set; }
+    public int UserId { get; set; }
+    public User? User { get; set; }
+    public int? ActorUserId { get; set; }
+    public User? ActorUser { get; set; }
+    public string Type { get; set; } = string.Empty;
+    public string Title { get; set; } = string.Empty;
+    public string Message { get; set; } = string.Empty;
+    public string? Route { get; set; }
+    public bool IsRead { get; set; }
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    public DateTime? ReadAt { get; set; }
 }

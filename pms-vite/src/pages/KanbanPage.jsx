@@ -12,10 +12,14 @@ import {
   InputLabel,
   CircularProgress,
   Tooltip,
+  Snackbar,
+  Alert,
 } from "@mui/material";
 import { DragDropContext, Droppable, Draggable } from "@hello-pangea/dnd";
 import { CalendarToday } from "@mui/icons-material";
-import { projectsApi } from "../services/api";
+import { useGetProjectQuery, useGetProjectsQuery, useMoveSubItemMutation } from "../services/api";
+import { useSelector } from "react-redux";
+import { selectCurrentUser } from "../store/authSlice";
 import {
   KANBAN_COLUMNS,
   SUB_STATUS_MAP,
@@ -27,29 +31,23 @@ import {
 } from "../utils/helpers";
 
 export default function KanbanPage() {
-  const [projects, setProjects] = useState([]);
+  const currentUser = useSelector(selectCurrentUser);
   const [selectedProject, setSelectedProject] = useState("");
   const [columns, setColumns] = useState({});
-  const [loading, setLoading] = useState(true);
+  const [message, setMessage] = useState(null);
+  const { data: projectList, isLoading: projectsLoading } = useGetProjectsQuery({ pageSize: 100 });
+  const projects = projectList?.items || [];
+  const { data: project, isLoading: projectLoading, refetch } = useGetProjectQuery(selectedProject, { skip: !selectedProject });
+  const [moveSubItem] = useMoveSubItemMutation();
+  const loading = projectsLoading || projectLoading;
 
   useEffect(() => {
-    projectsApi
-      .getAll({ pageSize: 100 })
-      .then((res) => {
-        const list = res.data.data?.items || [];
-        setProjects(list);
-        if (list.length > 0) setSelectedProject(list[0].id);
-        else setLoading(false);
-      });
-  }, []);
+    if (!selectedProject && projects.length > 0) setSelectedProject(projects[0].id);
+  }, [projects, selectedProject]);
 
   useEffect(() => {
-    if (!selectedProject) return;
-    setLoading(true);
-    projectsApi
-      .getById(selectedProject)
-      .then((res) => {
-        const subs = res.data.data?.subItems || [];
+    if (project) {
+        const subs = project.subItems || [];
         const cols = {};
         KANBAN_COLUMNS.forEach((col) => {
           cols[col.id] = {
@@ -60,9 +58,8 @@ export default function KanbanPage() {
           };
         });
         setColumns(cols);
-      })
-      .finally(() => setLoading(false));
-  }, [selectedProject]);
+    }
+  }, [project]);
 
   const onDragEnd = async (result) => {
     const { source, destination, draggableId } = result;
@@ -91,6 +88,7 @@ export default function KanbanPage() {
       status: destination.droppableId,
     });
 
+    const previousColumns = columns;
     setColumns((prev) => ({
       ...prev,
       [source.droppableId]: srcCol,
@@ -98,16 +96,19 @@ export default function KanbanPage() {
     }));
 
     try {
-      await projectsApi.moveSubItem(selectedProject, moved.id, {
+      await moveSubItem({ projectId: Number(selectedProject), subId: moved.id,
         status: destination.droppableId,
         order: destination.index,
-      });
+      }).unwrap();
+      refetch();
     } catch (err) {
-      console.error("Move failed", err);
+      setColumns(previousColumns);
+      setMessage({ severity: "error", text: err.data?.message || "Move failed. The previous order was restored." });
     }
   };
 
-  const currentProject = projects.find((p) => p.id === selectedProject);
+  const currentProject = project || projects.find((p) => p.id === selectedProject);
+  const canManage = currentUser?.role === "Admin" || (currentUser?.role === "Manager" && currentProject?.managerId === currentUser.id);
 
   return (
     <Box>
@@ -116,17 +117,19 @@ export default function KanbanPage() {
           display: "flex",
           justifyContent: "space-between",
           alignItems: "center",
+          gap: 2,
+          flexWrap: "wrap",
           mb: 3,
         }}
       >
         <Typography variant="h5" fontWeight={700}>
-          Kanban Board
+          Project Kanban
         </Typography>
-        <FormControl size="small" sx={{ minWidth: 260 }}>
-          <InputLabel>Select Project</InputLabel>
+        <FormControl size="small" sx={{ minWidth: { xs: "100%", sm: 260 } }}>
+          <InputLabel>Select project</InputLabel>
           <Select
             value={selectedProject}
-            label="Select Project"
+            label="Select project"
             onChange={(e) => setSelectedProject(e.target.value)}
           >
             {projects.map((p) => (
@@ -179,7 +182,7 @@ export default function KanbanPage() {
               return (
                 <Box
                   key={col.id}
-                  sx={{ minWidth: 280, width: 280, flexShrink: 0 }}
+                  sx={{ minWidth: 260, flex: "1 1 0" }}
                 >
                   {/* Column header */}
                   <Box
@@ -239,6 +242,7 @@ export default function KanbanPage() {
                             key={item.id}
                             draggableId={String(item.id)}
                             index={index}
+                            isDragDisabled={!canManage && item.assigneeId !== currentUser?.id}
                           >
                             {(provided, snapshot) => (
                               <Card
@@ -417,6 +421,7 @@ export default function KanbanPage() {
           </Box>
         </DragDropContext>
       )}
+      <Snackbar open={Boolean(message)} autoHideDuration={3500} onClose={() => setMessage(null)} anchorOrigin={{ vertical: "bottom", horizontal: "center" }}><Alert severity={message?.severity || "info"} onClose={() => setMessage(null)}>{message?.text}</Alert></Snackbar>
     </Box>
   );
 }

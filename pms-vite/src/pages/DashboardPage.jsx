@@ -1,5 +1,5 @@
-import { useEffect, useState, useMemo, useCallback } from "react";
-import { useNavigate } from "react-router-dom";
+import { useState, useMemo, useCallback } from "react";
+import { useNavigate } from "react-router";
 import {
   Grid,
   Card,
@@ -19,6 +19,8 @@ import {
   MenuItem,
   FormControl,
   InputLabel,
+  useMediaQuery,
+  useTheme,
 } from "@mui/material";
 import {
   AccountTree,
@@ -26,11 +28,10 @@ import {
   TrendingUp,
   Group,
 } from "@mui/icons-material";
-import { BarChart } from "@mui/x-charts/BarChart";
-import { LineChart } from "@mui/x-charts/LineChart";
-import { PieChart } from "@mui/x-charts/PieChart";
-import { ChartsTooltip } from "@mui/x-charts/ChartsTooltip";
-import { projectsApi, usersApi } from "../services/api";
+import { ResponsiveBar } from "@nivo/bar";
+import { ResponsiveLine } from "@nivo/line";
+import { ResponsivePie } from "@nivo/pie";
+import { useGetProjectStatsQuery, useGetProjectsQuery, useGetUsersQuery, useGetUserStatsQuery } from "../services/api";
 import {
   STATUS_MAP,
   PRIORITY_MAP,
@@ -46,6 +47,24 @@ const G_GREEN = "#34A853";
 const G_YELLOW = "#FBBC04";
 const G_RED = "#EA4335";
 const G_PURPLE = "#9334E6";
+
+const NIVO_THEME = {
+  text: { fontFamily: "Inter, system-ui, sans-serif", fill: "#5F6368", fontSize: 11 },
+  axis: {
+    domain: { line: { stroke: "#DADCE0", strokeWidth: 1 } },
+    ticks: { line: { stroke: "#DADCE0", strokeWidth: 1 }, text: { fill: "#5F6368", fontSize: 11 } },
+  },
+  grid: { line: { stroke: "#E8EAED", strokeWidth: 1 } },
+  tooltip: {
+    container: {
+      background: "#FFFFFF",
+      color: "#202124",
+      fontSize: 12,
+      borderRadius: 8,
+      boxShadow: "0 6px 20px rgba(15, 23, 42, 0.16)",
+    },
+  },
+};
 
 function StatCard({ icon, label, value, color, sub }) {
   return (
@@ -159,25 +178,16 @@ function buildMonthlyData(projects) {
 }
 
 export default function DashboardPage() {
+  const theme = useTheme();
+  const compactCharts = useMediaQuery(theme.breakpoints.down("sm"));
   const navigate = useNavigate();
-  const [stats, setStats] = useState(null);
-  const [projects, setProjects] = useState([]);
-  const [users, setUsers] = useState([]);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    Promise.all([
-      projectsApi.getStats(),
-      projectsApi.getAll({ pageSize: 100 }),
-      usersApi.getAll({ pageSize: 8 }),
-    ])
-      .then(([s, p, u]) => {
-        setStats(s.data.data);
-        setProjects(p.data.data?.items || []);
-        setUsers(u.data.data?.items || []);
-      })
-      .finally(() => setLoading(false));
-  }, []);
+  const { data: stats, isLoading: statsLoading } = useGetProjectStatsQuery();
+  const { data: projectData, isLoading: projectsLoading } = useGetProjectsQuery({ pageSize: 100 });
+  const { data: userData, isLoading: usersLoading } = useGetUsersQuery({ pageSize: 8 });
+  const { data: userStats } = useGetUserStatsQuery();
+  const projects = projectData?.items || [];
+  const users = userData?.items || [];
+  const loading = statsLoading || projectsLoading || usersLoading;
 
   if (loading)
     return (
@@ -185,7 +195,7 @@ export default function DashboardPage() {
         {Array(8)
           .fill(0)
           .map((_, i) => (
-            <Grid item xs={12} sm={6} md={3} key={i}>
+            <Grid size={{ xs: 12, sm: 6, md: 3 }} key={i}>
               <Skeleton
                 height={110}
                 variant="rounded"
@@ -228,7 +238,7 @@ export default function DashboardPage() {
             label: "Total Projects",
             value: stats?.totalProjects || 0,
             color: G_BLUE,
-            sub: `${stats?.inProgress || 0} active`,
+            sub: `${stats?.inProgress || 0} in progress`,
           },
           {
             icon: <TrendingUp />,
@@ -242,17 +252,17 @@ export default function DashboardPage() {
             label: "Completed",
             value: stats?.completed || 0,
             color: G_GREEN,
-            sub: "Finished",
+            sub: "Finished projects",
           },
           {
             icon: <Group />,
             label: "Team Members",
-            value: users.length,
+            value: userStats?.active || 0,
             color: G_PURPLE,
             sub: "Active users",
           },
         ].map((c, i) => (
-          <Grid item xs={6} sm={3} key={i}>
+          <Grid size={{ xs: 6, sm: 3 }} key={i}>
             <StatCard {...c} />
           </Grid>
         ))}
@@ -260,7 +270,7 @@ export default function DashboardPage() {
 
       {/* Row 1: Gantt chart */}
       <Grid container spacing={2} mb={2}>
-        <Grid item xs={12}>
+        <Grid size={12}>
           <Card sx={cardSx}>
             <CardContent>
               <Typography
@@ -271,7 +281,7 @@ export default function DashboardPage() {
                   mb: 2,
                 }}
               >
-                Task Timeline (by Assignee)
+                Task Timeline by Assignee
               </Typography>
               <GanttChart projects={projects} />
             </CardContent>
@@ -281,7 +291,7 @@ export default function DashboardPage() {
 
       {/* Row 2: Trend + Expected Tasks */}
       <Grid container spacing={2} mb={2}>
-        <Grid item xs={12} md={7}>
+        <Grid size={{ xs: 12, md: 7 }}>
           <Card sx={{ ...cardSx, display: 'flex', flexDirection: 'column' }}>
             <CardContent sx={{ flexGrow: 1, pb: '16px !important' }}>
               <Typography
@@ -292,68 +302,51 @@ export default function DashboardPage() {
                   mb: 3,
                 }}
               >
-                Project Trend
+                Project Trends
               </Typography>
-              <Box sx={{ width: '100%', height: 220 }}>
-                <LineChart
-                  height={220}
-                  /* 增加了 left 和 bottom 边距，确保 Y 轴文字和底部图例不重叠 */
-                  margin={{ top: 10, right: 15, bottom: 55, left: 35 }}
-                  xAxis={[
-                    {
-                      scaleType: "band",
-                      data: monthlyData.map((d) => d.month),
-                      tickFontSize: 11,
-                      tickLabelStyle: { fill: "#70757a" },
-                      axisLine: false,
-                      tickLine: false,
-                    },
+              <Box sx={{ width: "100%", height: 196 }}>
+                <ResponsiveLine
+                  data={[
+                    { id: "Created", data: monthlyData.map((d) => ({ x: d.month, y: d.Created })) },
+                    { id: "Completed", data: monthlyData.map((d) => ({ x: d.month, y: d.Completed })) },
                   ]}
-                  yAxis={[
-                    {
-                      tickFontSize: 11,
-                      tickLabelStyle: { fill: "#70757a" },
-                      axisLine: false,
-                      tickLine: false,
-                    },
-                  ]}
-                  grid={{ horizontal: true }}
-                  slotProps={{
-                    legend: {
-                      direction: "row",
-                      position: { vertical: "bottom", horizontal: "middle" },
-                      padding: { top: 15 }, // 给图例留出顶部间距，防止贴着 X 轴
-                      labelStyle: { fontSize: 12, fill: "#5f6368" }
-                    },
-                    area: { fillOpacity: 0.08 }, // 调浅 area 填充，避免抢走线条焦点
-                  }}
-                  series={[
-                    {
-                      data: monthlyData.map((d) => d.Created),
-                      label: "Created",
-                      area: true,
-                      color: G_BLUE,
-                      showMark: true, // 开启微小数据点，增强视线引导
-                      curve: "linear",
-                    },
-                    {
-                      data: monthlyData.map((d) => d.Completed),
-                      label: "Completed",
-                      area: true,
-                      color: G_GREEN,
-                      showMark: true,
-                      curve: "linear",
-                    },
-                  ]}
-                >
-                  <ChartsTooltip />
-                </LineChart>
+                  margin={{ top: 10, right: 18, bottom: 30, left: 42 }}
+                  theme={NIVO_THEME}
+                  colors={[G_BLUE, G_GREEN]}
+                  xScale={{ type: "point" }}
+                  yScale={{ type: "linear", min: 0, max: "auto", stacked: false, nice: true }}
+                  axisTop={null}
+                  axisRight={null}
+                  axisBottom={{ tickSize: 5, tickPadding: 8 }}
+                  axisLeft={{ tickSize: 5, tickPadding: 8, tickValues: 4 }}
+                  enableGridX={false}
+                  curve="monotoneX"
+                  lineWidth={2.5}
+                  enableArea
+                  areaOpacity={0.08}
+                  pointSize={8}
+                  pointColor="#FFFFFF"
+                  pointBorderWidth={2}
+                  pointBorderColor={{ from: "serieColor" }}
+                  enableSlices="x"
+                  useMesh
+                  animate
+                  motionConfig="gentle"
+                />
+              </Box>
+              <Box sx={{ display: "flex", justifyContent: "center", alignItems: "center", gap: 2.5, pt: 1.25 }}>
+                {[["Created", G_BLUE], ["Completed", G_GREEN]].map(([label, color]) => (
+                  <Box key={label} sx={{ display: "flex", alignItems: "center", gap: 0.75 }}>
+                    <Box sx={{ width: 18, height: 3, borderRadius: 2, bgcolor: color }} />
+                    <Typography variant="caption" color="text.secondary">{label}</Typography>
+                  </Box>
+                ))}
               </Box>
             </CardContent>
           </Card>
         </Grid>
 
-        <Grid item xs={12} md={5}>
+        <Grid size={{ xs: 12, md: 5 }}>
           <Card sx={{ ...cardSx, height: "100%", display: 'flex', flexDirection: 'column' }}>
             <CardContent sx={{ flexGrow: 1, pb: '16px !important' }}>
               <Box
@@ -371,7 +364,7 @@ export default function DashboardPage() {
                     color: "#202124",
                   }}
                 >
-                  Expected Tasks by Project
+                  Outstanding Tasks by Project
                 </Typography>
                 {totalExpected > 0 && (
                   <Chip
@@ -401,53 +394,31 @@ export default function DashboardPage() {
                   </Typography>
                 </Box>
               ) : (
-                <Box sx={{ maxHeight: 220, overflowY: "auto", pr: 0.5 }}>
-                  <BarChart
-                    height={Math.max(180, expectedData.length * 40)}
+                <Box sx={{ height: 220, overflowY: expectedData.length > 4 ? "auto" : "hidden", pr: 0.5 }}>
+                  <Box sx={{ height: Math.max(210, expectedData.length * 46) }}>
+                  <ResponsiveBar
+                    data={expectedData.map((d) => ({ project: d.name, expected: d.expected }))}
+                    keys={["expected"]}
+                    indexBy="project"
                     layout="horizontal"
-                    /* 1. 调大 left 到 120px，给 Y 轴文字腾出足够的位置 */
-                    margin={{ top: 10, right: 20, bottom: 25, left: 150 }}
-                    yAxis={[
-                      {
-                        scaleType: "band",
-                        data: expectedData.map((d) => d.name),
-                        axisLine: false,
-                        tickLine: false,
-                        /* 2. 精细控制 Y 轴文本，防止超长文字溢出 */
-                        tickLabelStyle: {
-                          fill: "#5F6368",
-                          fontSize: 11,
-                          /* 限制最大宽度，超过该宽度时文字会自动显示省略号（如 "Very Long Proj..."） */
-                          width: 100,
-                          textOverflow: "ellipsis",
-                          whiteSpace: "nowrap"
-                        },
-                      },
-                    ]}
-                    xAxis={[
-                      {
-                        tickFontSize: 11,
-                        tickLabelStyle: { fill: "#9AA0A6" },
-                        axisLine: false,
-                        tickLine: false,
-                      },
-                    ]}
-                    grid={{ vertical: true }}
-                    slotProps={{
-                      legend: { hidden: true }
-                    }}
-                    series={[
-                      {
-                        data: expectedData.map((d) => d.expected),
-                        label: "Expected",
-                        color: G_BLUE,
-                        valueFormatter: (v) => `${v}`,
-                        highlightScope: { highlight: "item" },
-                      },
-                    ]}
-                  >
-                    <ChartsTooltip />
-                  </BarChart>
+                    theme={NIVO_THEME}
+                    colors={[G_BLUE]}
+                    margin={{ top: 8, right: 24, bottom: 30, left: compactCharts ? 112 : 190 }}
+                    padding={0.34}
+                    borderRadius={4}
+                    axisTop={null}
+                    axisRight={null}
+                    axisBottom={{ tickSize: 5, tickPadding: 7, tickValues: 5 }}
+                    axisLeft={{ tickSize: 0, tickPadding: 10, format: compactCharts ? (value) => value.length > 14 ? `${value.slice(0, 12)}…` : value : undefined }}
+                    enableGridY={false}
+                    enableLabel={false}
+                    valueScale={{ type: "linear" }}
+                    indexScale={{ type: "band", round: true }}
+                    tooltip={({ value, indexValue }) => <Box sx={{ px: 1.25, py: 0.75 }}><Typography fontSize={12} fontWeight={700}>{indexValue}</Typography><Typography fontSize={12} color="text.secondary">{value} outstanding tasks</Typography></Box>}
+                    animate
+                    motionConfig="gentle"
+                  />
+                  </Box>
                 </Box>
               )}
             </CardContent>
@@ -458,8 +429,8 @@ export default function DashboardPage() {
 
       {/* Row 3: Tasks overview (status + priority) */}
       <Grid container spacing={2} mb={2}>
-        <Grid item xs={12} md={6}>
-          <Card sx={{ ...cardSx, display: 'flex', flexDirection: 'column' }}>
+        <Grid size={{ xs: 12, md: 6 }}>
+          <Card sx={{ ...cardSx, height: "100%", display: 'flex', flexDirection: 'column' }}>
             <CardContent sx={{ flexGrow: 1, pb: '16px !important' }}>
               <Typography
                 sx={{
@@ -486,29 +457,25 @@ export default function DashboardPage() {
                 </Box>
               ) : (
                 <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-                  {/* 使用 donut 环形图设计会比纯实心饼图显得更精致现代 */}
-                  <PieChart
-                    series={[
-                      {
-                        data: subStatusData.map((d) => ({
-                          id: d.name,
-                          value: d.count,
-                          label: d.name,
-                          color: d.fill,
-                        })),
-                        innerRadius: "60%", // 开启中空环形
-                        outerRadius: "85%",
-                        paddingAngle: 3,
-                        cornerRadius: 4,
-                        highlightScope: { fade: "global", highlight: "item" },
-                      },
-                    ]}
-                    height={180}
+                  {/* Donut presentation keeps the chart visually balanced. */}
+                  <Box sx={{ width: "100%", height: 180 }}>
+                  <ResponsivePie
+                    data={subStatusData.map((d) => ({ id: d.name, label: d.name, value: d.count, color: d.fill }))}
+                    theme={NIVO_THEME}
+                    colors={{ datum: "data.color" }}
                     margin={{ top: 10, bottom: 10, left: 10, right: 10 }}
-                    slotProps={{ legend: { hidden: true } }}
-                  >
-                    <ChartsTooltip />
-                  </PieChart>
+                    innerRadius={0.62}
+                    padAngle={2.5}
+                    cornerRadius={4}
+                    activeOuterRadiusOffset={7}
+                    borderWidth={1}
+                    borderColor={{ from: "color", modifiers: [["darker", 0.25]] }}
+                    enableArcLabels={false}
+                    enableArcLinkLabels={false}
+                    animate
+                    motionConfig="gentle"
+                  />
+                  </Box>
 
                   <Box
                     sx={{
@@ -552,7 +519,7 @@ export default function DashboardPage() {
           </Card>
         </Grid>
 
-        <Grid item xs={12} md={6}>
+        <Grid size={{ xs: 12, md: 6 }}>
           <Card sx={{ ...cardSx, height: "100%", display: 'flex', flexDirection: 'column' }}>
             <CardContent sx={{ flexGrow: 1, pb: '16px !important' }}>
               <Typography
@@ -565,49 +532,26 @@ export default function DashboardPage() {
               >
                 Task Priority
               </Typography>
-              <Box sx={{ width: '100%', height: 240 }}>
-                <BarChart
-                  height={240}
-                  /* 预留出底部的图例与 X 轴刻度空间 */
-                  margin={{ top: 10, right: 15, bottom: 45, left: 35 }}
-                  xAxis={[
-                    {
-                      scaleType: "band",
-                      data: priorityData.map((d) => d.name),
-                      tickFontSize: 11,
-                      tickLabelStyle: { fill: "#5F6368" },
-                      axisLine: false,
-                      tickLine: false,
-                    },
-                  ]}
-                  yAxis={[
-                    {
-                      tickFontSize: 11,
-                      tickLabelStyle: { fill: "#5F6368" },
-                      axisLine: false,
-                      tickLine: false,
-                    },
-                  ]}
-                  grid={{ horizontal: true }}
-                  slotProps={{
-                    legend: {
-                      direction: "row",
-                      position: { vertical: "bottom", horizontal: "middle" },
-                      padding: { top: 15 },
-                      labelStyle: { fontSize: 12, fill: "#5f6368" }
-                    },
-                  }}
-                  series={[
-                    {
-                      data: priorityData.map((d) => d.value),
-                      label: "Tasks",
-                      color: G_BLUE,
-                      valueFormatter: (v) => `${v}`,
-                    },
-                  ]}
-                >
-                  <ChartsTooltip />
-                </BarChart>
+              <Box sx={{ width: "100%", height: 250 }}>
+                <ResponsiveBar
+                  data={priorityData.map((d) => ({ priority: d.name, tasks: d.value, color: d.fill }))}
+                  keys={["tasks"]}
+                  indexBy="priority"
+                  theme={NIVO_THEME}
+                  colors={({ data }) => data.color}
+                  margin={{ top: 12, right: 18, bottom: 36, left: 42 }}
+                  padding={0.38}
+                  borderRadius={4}
+                  axisTop={null}
+                  axisRight={null}
+                  axisBottom={{ tickSize: 5, tickPadding: 8 }}
+                  axisLeft={{ tickSize: 5, tickPadding: 8, tickValues: 5 }}
+                  enableGridX={false}
+                  enableLabel={false}
+                  tooltip={({ value, indexValue, color }) => <Box sx={{ px: 1.25, py: 0.75 }}><Typography fontSize={12} fontWeight={700} sx={{ color }}>{indexValue}</Typography><Typography fontSize={12} color="text.secondary">{value} tasks</Typography></Box>}
+                  animate
+                  motionConfig="gentle"
+                />
               </Box>
             </CardContent>
           </Card>
@@ -616,7 +560,7 @@ export default function DashboardPage() {
 
       {/* Row 4: Recent projects + team */}
       <Grid container spacing={2} mb={2}>
-        <Grid item xs={12} md={7}>
+        <Grid size={{ xs: 12, md: 7 }}>
           <Card sx={cardSx}>
             <CardContent>
               <Typography
@@ -638,7 +582,7 @@ export default function DashboardPage() {
                     fontSize: "0.875rem",
                   }}
                 >
-                  No projects yet
+                  No projects
                 </Typography>
               )}
               {projects.slice(0, 5).map((p, i) => (
@@ -704,7 +648,7 @@ export default function DashboardPage() {
           </Card>
         </Grid>
 
-        <Grid item xs={12} md={5}>
+        <Grid size={{ xs: 12, md: 5 }}>
           <Card sx={cardSx}>
             <CardContent>
               <Typography
@@ -818,7 +762,7 @@ function ganttComputeRange(projects) {
   start.setDate(1);
 
   const end = new Date(max);
-  end.setMonth(end.getMonth() + 3); // 原来是+2，改为+3更安全
+  end.setMonth(end.getMonth() + 3);
   end.setDate(1);
 
   return {
@@ -1038,7 +982,7 @@ function GanttChart({ projects }) {
           }}
         >
           <Typography sx={{ color: "#9AA0A6", fontSize: "0.875rem" }}>
-            No tasks with dates found
+            No tasks with scheduled dates
           </Typography>
         </Box>
       ) : (

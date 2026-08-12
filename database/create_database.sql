@@ -128,6 +128,25 @@ CREATE TABLE Attachments
 );
 GO
 
+-- ── Notifications ─────────────────────────────────────────────
+CREATE TABLE Notifications
+(
+    Id BIGINT IDENTITY(1,1) PRIMARY KEY,
+    UserId INT NOT NULL,
+    ActorUserId INT NULL,
+    Type NVARCHAR(50) NOT NULL,
+    Title NVARCHAR(200) NOT NULL,
+    Message NVARCHAR(1000) NOT NULL,
+    Route NVARCHAR(500) NULL,
+    IsRead BIT NOT NULL DEFAULT 0,
+    CreatedAt DATETIME2 NOT NULL DEFAULT GETUTCDATE(),
+    ReadAt DATETIME2 NULL,
+
+    CONSTRAINT FK_Notifications_User  FOREIGN KEY (UserId)      REFERENCES Users(Id) ON DELETE CASCADE,
+    CONSTRAINT FK_Notifications_Actor FOREIGN KEY (ActorUserId) REFERENCES Users(Id)
+);
+GO
+
 -- ── EF Core 迁移历史表（让 EF Core 认为迁移已执行）────────────
 CREATE TABLE [__EFMigrationsHistory]
 (
@@ -145,6 +164,7 @@ CREATE INDEX IX_SubItems_ProjectId  ON SubItems  (ProjectId);
 CREATE INDEX IX_SubItems_AssigneeId ON SubItems  (AssigneeId);
 CREATE INDEX IX_SubItems_Status     ON SubItems  (Status);
 CREATE INDEX IX_Comments_SubItemId  ON Comments  (SubItemId);
+CREATE INDEX IX_Notifications_UserReadCreated ON Notifications (UserId, IsRead, CreatedAt DESC);
 GO
 
 -- ============================================================
@@ -152,15 +172,13 @@ GO
 -- ============================================================
 
 -- ── Admin account  admin / Admin@123 ─────────────────────────
--- NOTE: The BCrypt hash below is a placeholder.
--- After running this script, reset passwords via the app's register page
--- or update the hash by running: BCrypt.HashPassword("Admin@123") in C#
+-- BCrypt 12 rounds
 INSERT INTO Users
     (Username, PasswordHash, Email, FullName, Role, Department, Position, IsActive, CreatedAt)
 VALUES
     (
         'admin',
-        '$2a$11$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy',
+        '$2a$12$pAsc5u1kCsCrLqSMLNmqOOdGgJpH/lFRkKKx0HtZUT14uZmFaLwEG',
         'admin@company.com',
         'System Admin',
         'Admin',
@@ -171,20 +189,20 @@ VALUES
 );
 GO
 
--- ── Sample team members (same placeholder hash) ───────────────
+-- ── Sample team members  password: Test@123 ──────────────────
 INSERT INTO Users
     (Username, PasswordHash, Email, FullName, Role, Department, Position, IsActive, CreatedAt)
 VALUES
-    ('alice', '$2a$11$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy',
+    ('alice', '$2a$12$5PVyU8eiflMnF76suI9BBuxX.HyOlj4OzwU656fOs3ua7sAl142ye',
         'alice@company.com', 'Alice Johnson', 'Manager', 'Engineering', 'Project Manager', 1, GETUTCDATE()),
-    ('bob', '$2a$11$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy',
+    ('bob', '$2a$12$5PVyU8eiflMnF76suI9BBuxX.HyOlj4OzwU656fOs3ua7sAl142ye',
         'bob@company.com', 'Bob Smith', 'Member', 'Engineering', 'Frontend Developer', 1, GETUTCDATE()),
-    ('carol', '$2a$11$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy',
+    ('carol', '$2a$12$5PVyU8eiflMnF76suI9BBuxX.HyOlj4OzwU656fOs3ua7sAl142ye',
         'carol@company.com', 'Carol Williams', 'Member', 'Engineering', 'Backend Developer', 1, GETUTCDATE()),
-    ('david', '$2a$11$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy',
+    ('david', '$2a$12$5PVyU8eiflMnF76suI9BBuxX.HyOlj4OzwU656fOs3ua7sAl142ye',
         'david@company.com', 'David Brown', 'Member', 'QA', 'QA Engineer', 1, GETUTCDATE());
 GO
--- All sample users share the same placeholder hash — reset via register or UPDATE
+-- All sample team members use Test@123
 
 -- ── Sample projects ───────────────────────────────────────────
 INSERT INTO Projects
@@ -227,6 +245,15 @@ VALUES
     (1, '26aa01-08', 'Integration Testing', 'End-to-end integration testing and performance testing across all modules.', 'Todo', 'Critical', 5, '2026-06-01', '2026-09-30', NULL, '["testing"]', 7, GETUTCDATE(), GETUTCDATE());
 GO
 
+-- ── Sample notifications ──────────────────────────────────────
+INSERT INTO Notifications
+    (UserId, ActorUserId, Type, Title, Message, Route, IsRead, CreatedAt, ReadAt)
+VALUES
+    (3, 2, 'ProjectMemberAdded', 'You were added to a project', '26aa01 · Smart City Platform', '/projects/1', 0, DATEADD(MINUTE, -30, GETUTCDATE()), NULL),
+    (4, 2, 'TaskAssigned', 'A task was assigned to you', '26aa01-04 · Traffic Module', '/projects/1', 0, DATEADD(HOUR, -2, GETUTCDATE()), NULL),
+    (2, 4, 'TaskCompleted', 'A project task was completed', '26aa01-02 · System Architecture', '/projects/1', 1, DATEADD(DAY, -1, GETUTCDATE()), DATEADD(HOUR, -20, GETUTCDATE()));
+GO
+
 -- ── Sample tasks (project 26cc03) ────────────────────────────
 INSERT INTO SubItems
     (ProjectId, SubNo, Title, Description, Status, Priority, AssigneeId, StartDate, DueDate, Tags, [Order], CreatedAt, UpdatedAt)
@@ -241,13 +268,13 @@ GO
 INSERT INTO [__EFMigrationsHistory]
     (MigrationId, ProductVersion)
 VALUES
-    ('20240101000000_InitialCreate', '8.0.0');
+    ('20240101000000_InitialCreate', '8.0.22');
 GO
 
 -- ============================================================
 --  验证
 -- ============================================================
-SELECT '✅ Database created successfully' AS Status;
+SELECT 'Database created successfully' AS Status;
 SELECT 'Table' AS Type, name AS Name
 FROM sys.tables
 ORDER BY name;
@@ -255,4 +282,6 @@ SELECT 'User' AS Type, Username, FullName, Role
 FROM Users;
 SELECT 'Project' AS Type, ProjectNo, Name, Status
 FROM Projects;
+SELECT 'Notification' AS Type, UserId, Title, IsRead
+FROM Notifications;
 GO

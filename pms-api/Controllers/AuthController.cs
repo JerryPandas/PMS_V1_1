@@ -26,6 +26,8 @@ public class AuthController : ControllerBase
     [HttpPost("login")]
     public async Task<IActionResult> Login([FromBody] LoginDto dto)
     {
+        if (string.IsNullOrWhiteSpace(dto.Username) || string.IsNullOrEmpty(dto.Password))
+            return BadRequest(new ApiResponse<object>(false, null, "Username and password are required"));
         var user = await _db.Users.FirstOrDefaultAsync(u => u.Username == dto.Username && u.IsActive);
         if (user == null || !BCrypt.Net.BCrypt.Verify(dto.Password, user.PasswordHash))
             return Unauthorized(new ApiResponse<object>(false, null, "Invalid username or password"));
@@ -37,17 +39,23 @@ public class AuthController : ControllerBase
     [HttpPost("register")]
     public async Task<IActionResult> Register([FromBody] RegisterDto dto)
     {
-        if (await _db.Users.AnyAsync(u => u.Username == dto.Username))
+        var validationError = ValidateRegistration(dto);
+        if (validationError != null)
+            return BadRequest(new ApiResponse<object>(false, null, validationError));
+
+        var username = dto.Username.Trim();
+        var email = dto.Email.Trim().ToLowerInvariant();
+        if (await _db.Users.AnyAsync(u => u.Username == username))
             return BadRequest(new ApiResponse<object>(false, null, "Username already exists"));
-        if (await _db.Users.AnyAsync(u => u.Email == dto.Email))
+        if (await _db.Users.AnyAsync(u => u.Email == email))
             return BadRequest(new ApiResponse<object>(false, null, "Email already registered"));
 
         var user = new User
         {
-            Username     = dto.Username,
-            PasswordHash = BCrypt.Net.BCrypt.HashPassword(dto.Password),
-            Email        = dto.Email,
-            FullName     = dto.FullName,
+            Username     = username,
+            PasswordHash = BCrypt.Net.BCrypt.HashPassword(dto.Password, 12),
+            Email        = email,
+            FullName     = dto.FullName.Trim(),
             Role         = "Member",
             IsActive     = true,
             CreatedAt    = DateTime.UtcNow,
@@ -118,7 +126,20 @@ public class AuthController : ControllerBase
         user.RefreshTokenExpiry = DateTime.UtcNow.AddDays(expDays);
         await _db.SaveChangesAsync();
 
-        return new AuthResponseDto(accessToken, refreshToken, MapUser(user));
+        return new AuthResponseDto(accessToken, refreshToken, user.RefreshTokenExpiry!.Value, MapUser(user));
+    }
+
+    private static string? ValidateRegistration(RegisterDto dto)
+    {
+        if (string.IsNullOrWhiteSpace(dto.Username) || dto.Username.Trim().Length is < 3 or > 50)
+            return "Username must be between 3 and 50 characters";
+        if (string.IsNullOrWhiteSpace(dto.FullName) || dto.FullName.Trim().Length > 100)
+            return "Full name is required and cannot exceed 100 characters";
+        if (string.IsNullOrWhiteSpace(dto.Email) || dto.Email.Length > 100 || !dto.Email.Contains('@'))
+            return "A valid email address is required";
+        if (dto.Password.Length < 8 || !dto.Password.Any(char.IsUpper) || !dto.Password.Any(char.IsLower) || !dto.Password.Any(char.IsDigit))
+            return "Password must be at least 8 characters and include uppercase, lowercase and a number";
+        return null;
     }
 
     private static UserDto MapUser(User u) => new(u.Id, u.Username, u.Email, u.FullName,

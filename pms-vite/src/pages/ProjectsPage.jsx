@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router";
 import {
   Box,
   Button,
@@ -25,9 +25,12 @@ import {
   Autocomplete,
   CircularProgress,
   Tooltip,
+  Pagination,
+  Snackbar,
+  Alert,
 } from "@mui/material";
 import { Add, Search, Edit, Delete, OpenInNew } from "@mui/icons-material";
-import { projectsApi, usersApi } from "../services/api";
+import { useCreateProjectMutation, useDeleteProjectMutation, useGetProjectsQuery, useGetUsersQuery, useUpdateProjectMutation } from "../services/api";
 import {
   STATUS_MAP,
   PRIORITY_MAP,
@@ -35,7 +38,8 @@ import {
   avatarColor,
   getInitials,
 } from "../utils/helpers";
-import useAuthStore from "../store/authStore";
+import { useSelector } from "react-redux";
+import { selectCurrentUser } from "../store/authSlice";
 
 const INIT_FORM = {
   projectNo: "",
@@ -51,34 +55,28 @@ const INIT_FORM = {
 
 export default function ProjectsPage() {
   const navigate = useNavigate();
-  const { user } = useAuthStore();
-  const [projects, setProjects] = useState([]);
-  const [users, setUsers] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const user = useSelector(selectCurrentUser);
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
+  const [page, setPage] = useState(1);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editProject, setEditProject] = useState(null);
   const [form, setForm] = useState(INIT_FORM);
   const [saving, setSaving] = useState(false);
-
-  const load = async () => {
-    setLoading(true);
-    try {
-      const [pRes, uRes] = await Promise.all([
-        projectsApi.getAll({ search, status: statusFilter || undefined }),
-        usersApi.getAll({ pageSize: 100 }),
-      ]);
-      setProjects(pRes.data.data?.items || []);
-      setUsers(uRes.data.data?.items || []);
-    } finally {
-      setLoading(false);
-    }
-  };
+  const [message, setMessage] = useState(null);
+  const { data: projectData, isLoading: loading, isFetching } = useGetProjectsQuery({ page, pageSize: 12, search: debouncedSearch || undefined, status: statusFilter || undefined });
+  const { data: userData } = useGetUsersQuery({ pageSize: 100 });
+  const [createProject] = useCreateProjectMutation();
+  const [updateProject] = useUpdateProjectMutation();
+  const [deleteProject] = useDeleteProjectMutation();
+  const projects = projectData?.items || [];
+  const users = userData?.items || [];
 
   useEffect(() => {
-    load();
-  }, [search, statusFilter]);
+    const timer = setTimeout(() => { setDebouncedSearch(search.trim()); setPage(1); }, 350);
+    return () => clearTimeout(timer);
+  }, [search]);
 
   const openCreate = () => {
     setEditProject(null);
@@ -106,21 +104,25 @@ export default function ProjectsPage() {
     setSaving(true);
     try {
       const payload = { ...form, managerId: Number(form.managerId) };
-      if (editProject) await projectsApi.update(editProject.id, payload);
-      else await projectsApi.create(payload);
+      if (editProject) await updateProject({ id: editProject.id, ...payload }).unwrap();
+      else await createProject(payload).unwrap();
       setDialogOpen(false);
-      load();
+      setMessage({ severity: "success", text: editProject ? "Project updated" : "Project created" });
     } catch (err) {
-      alert(err.response?.data?.message || "Save failed");
+      setMessage({ severity: "error", text: err.data?.message || "Unable to save project" });
     } finally {
       setSaving(false);
     }
   };
 
   const handleDelete = async (p) => {
-    if (!confirm(`Delete project "${p.name}"?`)) return;
-    await projectsApi.delete(p.id);
-    load();
+    if (!confirm(`Delete project “${p.name}”?`)) return;
+    try {
+      await deleteProject(p.id).unwrap();
+      setMessage({ severity: "success", text: "Project deleted" });
+    } catch (err) {
+      setMessage({ severity: "error", text: err.data?.message || "Unable to delete project" });
+    }
   };
 
   return (
@@ -130,22 +132,24 @@ export default function ProjectsPage() {
           display: "flex",
           justifyContent: "space-between",
           alignItems: "center",
+          gap: 2,
+          flexWrap: "wrap",
           mb: 3,
         }}
       >
         <Typography variant="h5" fontWeight={700}>
           Projects
         </Typography>
-        <Button variant="contained" startIcon={<Add />} onClick={openCreate}>
-          New Project
-        </Button>
+        {(user?.role === "Admin" || user?.role === "Manager") && <Button variant="contained" startIcon={<Add />} onClick={openCreate}>
+          New project
+        </Button>}
       </Box>
 
       {/* Filters */}
-      <Box sx={{ display: "flex", gap: 2, mb: 3 }}>
+      <Box sx={{ display: "flex", gap: 2, mb: 3, flexWrap: "wrap" }}>
         <TextField
           size="small"
-          placeholder="Search by name or project no..."
+          placeholder="Search by project name or number…"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           InputProps={{
@@ -155,16 +159,16 @@ export default function ProjectsPage() {
               </InputAdornment>
             ),
           }}
-          sx={{ minWidth: 280 }}
+          sx={{ minWidth: { xs: "100%", sm: 280 }, flex: { xs: "1 1 100%", sm: "0 1 auto" } }}
         />
         <FormControl size="small" sx={{ minWidth: 140 }}>
           <InputLabel>Status</InputLabel>
           <Select
             value={statusFilter}
             label="Status"
-            onChange={(e) => setStatusFilter(e.target.value)}
+            onChange={(e) => { setStatusFilter(e.target.value); setPage(1); }}
           >
-            <MenuItem value="">All</MenuItem>
+            <MenuItem value="">All statuses</MenuItem>
             {Object.entries(STATUS_MAP).map(([k, v]) => (
               <MenuItem key={k} value={k}>
                 {v.label}
@@ -181,11 +185,11 @@ export default function ProjectsPage() {
       ) : (
         <Grid container spacing={3}>
           {projects.length === 0 && (
-            <Grid item xs={12}>
+            <Grid size={12}>
               <Card>
                 <CardContent sx={{ textAlign: "center", py: 8 }}>
                   <Typography color="text.secondary">
-                    No projects yet. Click "New Project" to get started.
+                    No projects found
                   </Typography>
                 </CardContent>
               </Card>
@@ -195,7 +199,7 @@ export default function ProjectsPage() {
             const statusInfo = STATUS_MAP[p.status] || {};
             const priorityInfo = PRIORITY_MAP[p.priority] || {};
             return (
-              <Grid item xs={12} sm={6} lg={4} key={p.id}>
+              <Grid size={{ xs: 12, sm: 6, lg: 4, xl: 3 }} key={p.id}>
                 <Card
                   sx={{
                     height: "100%",
@@ -239,10 +243,10 @@ export default function ProjectsPage() {
                             <OpenInNew fontSize="small" />
                           </IconButton>
                         </Tooltip>
-                        <IconButton size="small" onClick={() => openEdit(p)}>
+                        {(user?.role === "Admin" || (user?.role === "Manager" && p.managerId === user.id)) && <IconButton size="small" onClick={() => openEdit(p)}>
                           <Edit fontSize="small" />
-                        </IconButton>
-                        {user?.role === "Admin" && (
+                        </IconButton>}
+                        {(user?.role === "Admin" || (user?.role === "Manager" && p.managerId === user.id)) && (
                           <IconButton
                             size="small"
                             color="error"
@@ -309,7 +313,7 @@ export default function ProjectsPage() {
                       <Typography variant="caption" color="text.secondary">
                         {p.subItems?.filter((s) => s.status === "Done")
                           .length || 0}{" "}
-                        / {p.subItems?.length || 0} tasks done
+                        / {p.subItems?.length || 0} tasks completed
                       </Typography>
                     </Box>
 
@@ -349,6 +353,7 @@ export default function ProjectsPage() {
           })}
         </Grid>
       )}
+      {projectData?.totalCount > 12 && <Pagination sx={{ mt: 3, display: "flex", justifyContent: "center" }} page={page} count={Math.ceil(projectData.totalCount / 12)} onChange={(_, value) => setPage(value)} disabled={isFetching} />}
 
       {/* Create / Edit Dialog */}
       <Dialog
@@ -358,15 +363,15 @@ export default function ProjectsPage() {
         fullWidth
       >
         <DialogTitle>
-          {editProject ? "Edit Project" : "New Project"}
+          {editProject ? "Edit project" : "New project"}
         </DialogTitle>
         <DialogContent dividers>
           <Grid container spacing={2} sx={{ pt: 1 }}>
-            <Grid item xs={12} sm={5}>
+            <Grid size={{ xs: 12, sm: 5 }}>
               <TextField
                 fullWidth
                 size="small"
-                label="Project No *"
+                label="Project number *"
                 value={form.projectNo}
                 onChange={(e) =>
                   setForm((f) => ({ ...f, projectNo: e.target.value }))
@@ -376,18 +381,18 @@ export default function ProjectsPage() {
                 helperText="Cannot be changed after creation"
               />
             </Grid>
-            <Grid item xs={12} sm={7}>
+            <Grid size={{ xs: 12, sm: 7 }}>
               <TextField
                 fullWidth
                 size="small"
-                label="Project Name *"
+                label="Project name *"
                 value={form.name}
                 onChange={(e) =>
                   setForm((f) => ({ ...f, name: e.target.value }))
                 }
               />
             </Grid>
-            <Grid item xs={12}>
+            <Grid size={12}>
               <TextField
                 fullWidth
                 size="small"
@@ -400,9 +405,9 @@ export default function ProjectsPage() {
                 }
               />
             </Grid>
-            <Grid item xs={6}>
+            <Grid size={6}>
               <FormControl fullWidth size="small">
-                <InputLabel>Status</InputLabel>
+                  <InputLabel>Status</InputLabel>
                 <Select
                   value={form.status}
                   label="Status"
@@ -418,9 +423,9 @@ export default function ProjectsPage() {
                 </Select>
               </FormControl>
             </Grid>
-            <Grid item xs={6}>
+            <Grid size={6}>
               <FormControl fullWidth size="small">
-                <InputLabel>Priority</InputLabel>
+                  <InputLabel>Priority</InputLabel>
                 <Select
                   value={form.priority}
                   label="Priority"
@@ -436,11 +441,11 @@ export default function ProjectsPage() {
                 </Select>
               </FormControl>
             </Grid>
-            <Grid item xs={6}>
+            <Grid size={6}>
               <TextField
                 fullWidth
                 size="small"
-                label="Start Date"
+                label="Start date"
                 type="date"
                 value={form.startDate}
                 onChange={(e) =>
@@ -449,11 +454,11 @@ export default function ProjectsPage() {
                 InputLabelProps={{ shrink: true }}
               />
             </Grid>
-            <Grid item xs={6}>
+            <Grid size={6}>
               <TextField
                 fullWidth
                 size="small"
-                label="End Date"
+                label="End date"
                 type="date"
                 value={form.endDate}
                 onChange={(e) =>
@@ -462,9 +467,9 @@ export default function ProjectsPage() {
                 InputLabelProps={{ shrink: true }}
               />
             </Grid>
-            <Grid item xs={12}>
+            <Grid size={12}>
               <FormControl fullWidth size="small">
-                <InputLabel>Project Manager *</InputLabel>
+                <InputLabel>Project manager *</InputLabel>
                 <Select
                   value={form.managerId}
                   label="Project Manager *"
@@ -480,7 +485,7 @@ export default function ProjectsPage() {
                 </Select>
               </FormControl>
             </Grid>
-            <Grid item xs={12}>
+            <Grid size={12}>
               <Autocomplete
                 multiple
                 size="small"
@@ -491,7 +496,7 @@ export default function ProjectsPage() {
                   setForm((f) => ({ ...f, memberIds: vals.map((v) => v.id) }))
                 }
                 renderInput={(params) => (
-                  <TextField {...params} label="Team Members" />
+                  <TextField {...params} label="Project members" />
                 )}
                 renderTags={(vals, getProps) =>
                   vals.map((v, i) => (
@@ -518,6 +523,7 @@ export default function ProjectsPage() {
           </Button>
         </DialogActions>
       </Dialog>
+      <Snackbar open={Boolean(message)} autoHideDuration={3500} onClose={() => setMessage(null)} anchorOrigin={{ vertical: "bottom", horizontal: "center" }}><Alert severity={message?.severity || "info"} onClose={() => setMessage(null)}>{message?.text}</Alert></Snackbar>
     </Box>
   );
 }

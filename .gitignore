@@ -5,6 +5,6 @@ App_Data/Uploads/*
 *.user
 .vs/
 node_modules
-dist/
+dist
 .env
 *.log

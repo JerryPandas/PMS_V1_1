@@ -1,180 +1,92 @@
-import axios from "axios";
-import {
-  getAccessToken,
-  getRefreshToken,
-  isAccessTokenValid,
-  isRefreshTokenValid,
-} from "../store/authStore";
+import { createApi, fetchBaseQuery } from "@reduxjs/toolkit/query/react";
+import { accessTokenReceived, loggedOut } from "../store/authSlice";
 
-// ─── Axios Instance ──────────────────────────────────────────────────────────
-const api = axios.create({
-  baseURL: import.meta.env.VITE_API_URL || "/api",
-  headers: { "Content-Type": "application/json" },
+const rawBaseQuery = fetchBaseQuery({
+  baseUrl: import.meta.env.VITE_API_URL || "/api",
+  prepareHeaders: (headers, { getState }) => {
+    const token = getState().auth.accessToken;
+    if (token) headers.set("authorization", `Bearer ${token}`);
+    return headers;
+  },
 });
 
-// Prevent concurrent refresh calls
-let isRefreshing = false;
-let failedQueue = [];
+let refreshPromise = null;
 
-function processQueue(error, token = null) {
-  failedQueue.forEach((p) => (error ? p.reject(error) : p.resolve(token)));
-  failedQueue = [];
-}
+const baseQueryWithReauth = async (args, apiContext, extraOptions) => {
+  let result = await rawBaseQuery(args, apiContext, extraOptions);
+  if (result.error?.status !== 401 || String(args?.url || args).includes("/auth/refresh")) return result;
 
-function forceLogout() {
-  [
-    "accessToken",
-    "accessTokenExpiry",
-    "refreshToken",
-    "refreshTokenExpiry",
-    "user",
-  ].forEach((k) => localStorage.removeItem(k));
-  // hash router — redirect to #/login
-  window.location.hash = "#/login";
-}
-
-// ─── Request Interceptor ─────────────────────────────────────────────────────
-// Proactively refresh if access token is expired but refresh token is still valid
-api.interceptors.request.use(async (config) => {
-  // Skip auth endpoints
-  if (config.url?.includes("/auth/")) return config;
-
-  if (!isAccessTokenValid()) {
-    // Access token expired — attempt silent refresh before the request
-    if (!isRefreshTokenValid()) {
-      forceLogout();
-      return Promise.reject(new axios.Cancel("Refresh token expired"));
-    }
-
-    if (!isRefreshing) {
-      isRefreshing = true;
-      try {
-        const rt = getRefreshToken();
-        const { data } = await axios.post("/api/auth/refresh", {
-          refreshToken: rt,
-        });
-        const newAccess = data.data.token;
-        // Update store without triggering re-render here (direct localStorage write)
-        localStorage.setItem("accessToken", newAccess);
-        localStorage.setItem(
-          "accessTokenExpiry",
-          String(Date.now() + 30 * 60 * 1000),
-        );
-        // NOTE: refreshToken is NOT rotated — server keeps same 1-day window
-        processQueue(null, newAccess);
-      } catch (err) {
-        processQueue(err, null);
-        forceLogout();
-        return Promise.reject(err);
-      } finally {
-        isRefreshing = false;
-      }
-    } else {
-      // Queue this request until refresh completes
-      return new Promise((resolve, reject) => {
-        failedQueue.push({
-          resolve: (token) => {
-            config.headers.Authorization = `Bearer ${token}`;
-            resolve(config);
-          },
-          reject,
-        });
-      });
-    }
+  const refreshToken = apiContext.getState().auth.refreshToken;
+  const refreshTokenExpiresAt = apiContext.getState().auth.refreshTokenExpiresAt;
+  if (!refreshToken || refreshTokenExpiresAt <= Date.now()) {
+    apiContext.dispatch(loggedOut());
+    return result;
   }
 
-  const token = getAccessToken();
-  if (token) config.headers.Authorization = `Bearer ${token}`;
-  return config;
+  if (!refreshPromise) {
+    refreshPromise = rawBaseQuery(
+      { url: "/auth/refresh", method: "POST", body: { refreshToken } },
+      apiContext,
+      extraOptions,
+    ).finally(() => { refreshPromise = null; });
+  }
+  const refreshed = await refreshPromise;
+  if (refreshed.data?.success) {
+    apiContext.dispatch(accessTokenReceived(refreshed.data.data));
+    result = await rawBaseQuery(args, apiContext, extraOptions);
+  } else {
+    apiContext.dispatch(loggedOut());
+  }
+  return result;
+};
+
+const unwrap = (response) => response.data;
+
+export const api = createApi({
+  reducerPath: "pmsApi",
+  baseQuery: baseQueryWithReauth,
+  tagTypes: ["Profile", "Project", "ProjectList", "Stats", "User", "UserList", "Notification"],
+  endpoints: (build) => ({
+    login: build.mutation({ query: (body) => ({ url: "/auth/login", method: "POST", body }), transformResponse: unwrap }),
+    register: build.mutation({ query: (body) => ({ url: "/auth/register", method: "POST", body }), transformResponse: unwrap }),
+    logout: build.mutation({ query: () => ({ url: "/auth/logout", method: "POST" }) }),
+    getProfile: build.query({ query: () => "/auth/profile", transformResponse: unwrap, providesTags: ["Profile"] }),
+
+    getProjects: build.query({
+      query: (params = {}) => ({ url: "/projects", params }),
+      transformResponse: unwrap,
+      providesTags: (result) => result ? ["ProjectList", ...result.items.map(({ id }) => ({ type: "Project", id: String(id) }))] : ["ProjectList"],
+    }),
+    getProject: build.query({ query: (id) => `/projects/${id}`, transformResponse: unwrap, providesTags: (_, __, id) => [{ type: "Project", id: String(id) }] }),
+    createProject: build.mutation({ query: (body) => ({ url: "/projects", method: "POST", body }), invalidatesTags: ["ProjectList", "Stats", "Notification"] }),
+    updateProject: build.mutation({ query: ({ id, ...body }) => ({ url: `/projects/${id}`, method: "PUT", body }), invalidatesTags: (_, __, { id }) => [{ type: "Project", id: String(id) }, "ProjectList", "Stats", "Notification"] }),
+    deleteProject: build.mutation({ query: (id) => ({ url: `/projects/${id}`, method: "DELETE" }), invalidatesTags: ["ProjectList", "Stats"] }),
+    getProjectStats: build.query({ query: () => "/projects/stats", transformResponse: unwrap, providesTags: ["Stats"] }),
+    createSubItem: build.mutation({ query: ({ projectId, ...body }) => ({ url: `/projects/${projectId}/subitems`, method: "POST", body }), invalidatesTags: (_, __, { projectId }) => [{ type: "Project", id: String(projectId) }, "ProjectList", "Stats", "Notification"] }),
+    updateSubItem: build.mutation({ query: ({ projectId, subId, ...body }) => ({ url: `/projects/${projectId}/subitems/${subId}`, method: "PUT", body }), invalidatesTags: (_, __, { projectId }) => [{ type: "Project", id: String(projectId) }, "ProjectList", "Stats", "Notification"] }),
+    moveSubItem: build.mutation({ query: ({ projectId, subId, ...body }) => ({ url: `/projects/${projectId}/subitems/${subId}/move`, method: "PATCH", body }) }),
+    deleteSubItem: build.mutation({ query: ({ projectId, subId }) => ({ url: `/projects/${projectId}/subitems/${subId}`, method: "DELETE" }), invalidatesTags: (_, __, { projectId }) => [{ type: "Project", id: String(projectId) }, "ProjectList", "Stats"] }),
+    addComment: build.mutation({ query: ({ projectId, subId, ...body }) => ({ url: `/projects/${projectId}/subitems/${subId}/comments`, method: "POST", body }), invalidatesTags: (_, __, { projectId }) => [{ type: "Project", id: String(projectId) }, "Notification"] }),
+
+    getUsers: build.query({ query: (params = {}) => ({ url: "/users", params }), transformResponse: unwrap, providesTags: (result) => result ? ["UserList", ...result.items.map(({ id }) => ({ type: "User", id }))] : ["UserList"] }),
+    getUserStats: build.query({ query: () => "/users/stats", transformResponse: unwrap, providesTags: ["UserList"] }),
+    createUser: build.mutation({ query: (body) => ({ url: "/users", method: "POST", body }), invalidatesTags: ["UserList"] }),
+    updateUser: build.mutation({ query: ({ id, ...body }) => ({ url: `/users/${id}`, method: "PUT", body }), invalidatesTags: (_, __, { id }) => [{ type: "User", id }, "UserList"] }),
+    changePassword: build.mutation({ query: (body) => ({ url: "/users/change-password", method: "POST", body }) }),
+
+    getNotifications: build.query({ query: (params = {}) => ({ url: "/notifications", params }), transformResponse: unwrap, providesTags: ["Notification"] }),
+    getUnreadNotificationCount: build.query({ query: () => "/notifications/unread-count", transformResponse: unwrap, providesTags: ["Notification"] }),
+    markNotificationRead: build.mutation({ query: (id) => ({ url: `/notifications/${id}/read`, method: "PATCH" }), invalidatesTags: ["Notification"] }),
+    markAllNotificationsRead: build.mutation({ query: () => ({ url: "/notifications/read-all", method: "PATCH" }), invalidatesTags: ["Notification"] }),
+  }),
 });
 
-// ─── Response Interceptor ────────────────────────────────────────────────────
-// Handle 401 that slipped through (e.g. token accepted but revoked server-side)
-api.interceptors.response.use(
-  (res) => res,
-  async (error) => {
-    const original = error.config;
-    if (error.response?.status === 401 && !original._retry) {
-      original._retry = true;
-
-      if (!isRefreshTokenValid()) {
-        forceLogout();
-        return Promise.reject(error);
-      }
-
-      if (isRefreshing) {
-        return new Promise((resolve, reject) => {
-          failedQueue.push({
-            resolve: (token) => {
-              original.headers.Authorization = `Bearer ${token}`;
-              resolve(api(original));
-            },
-            reject,
-          });
-        });
-      }
-
-      isRefreshing = true;
-      try {
-        const rt = getRefreshToken();
-        const { data } = await axios.post("/api/auth/refresh", {
-          refreshToken: rt,
-        });
-        const newAccess = data.data.token;
-        localStorage.setItem("accessToken", newAccess);
-        localStorage.setItem(
-          "accessTokenExpiry",
-          String(Date.now() + 30 * 60 * 1000),
-        );
-        original.headers.Authorization = `Bearer ${newAccess}`;
-        processQueue(null, newAccess);
-        return api(original);
-      } catch (err) {
-        processQueue(err, null);
-        forceLogout();
-        return Promise.reject(err);
-      } finally {
-        isRefreshing = false;
-      }
-    }
-    return Promise.reject(error);
-  },
-);
-
-// ─── API Methods ─────────────────────────────────────────────────────────────
-export const authApi = {
-  login: (data) => api.post("/auth/login", data),
-  register: (data) => api.post("/auth/register", data),
-  logout: () => api.post("/auth/logout"),
-  refresh: (data) => api.post("/auth/refresh", data),
-  profile: () => api.get("/auth/profile"),
-};
-
-export const projectsApi = {
-  getAll: (params) => api.get("/projects", { params }),
-  getById: (id) => api.get(`/projects/${id}`),
-  create: (data) => api.post("/projects", data),
-  update: (id, data) => api.put(`/projects/${id}`, data),
-  delete: (id) => api.delete(`/projects/${id}`),
-  getStats: () => api.get("/projects/stats"),
-  getSubItems: (id) => api.get(`/projects/${id}/subitems`),
-  createSubItem: (id, data) => api.post(`/projects/${id}/subitems`, data),
-  updateSubItem: (id, subId, data) =>
-    api.put(`/projects/${id}/subitems/${subId}`, data),
-  moveSubItem: (id, subId, data) =>
-    api.patch(`/projects/${id}/subitems/${subId}/move`, data),
-  deleteSubItem: (id, subId) => api.delete(`/projects/${id}/subitems/${subId}`),
-  addComment: (id, subId, data) =>
-    api.post(`/projects/${id}/subitems/${subId}/comments`, data),
-};
-
-export const usersApi = {
-  getAll: (params) => api.get("/users", { params }),
-  getById: (id) => api.get(`/users/${id}`),
-  create: (data) => api.post("/users", data),
-  update: (id, data) => api.put(`/users/${id}`, data),
-  delete: (id) => api.delete(`/users/${id}`),
-  changePassword: (data) => api.post("/users/change-password", data),
-};
-
-export default api;
+export const {
+  useLoginMutation, useRegisterMutation, useLogoutMutation, useGetProfileQuery,
+  useGetProjectsQuery, useGetProjectQuery, useCreateProjectMutation, useUpdateProjectMutation,
+  useDeleteProjectMutation, useGetProjectStatsQuery, useCreateSubItemMutation,
+  useUpdateSubItemMutation, useMoveSubItemMutation, useDeleteSubItemMutation, useAddCommentMutation,
+  useGetUsersQuery, useGetUserStatsQuery, useCreateUserMutation, useUpdateUserMutation, useChangePasswordMutation,
+  useGetNotificationsQuery, useGetUnreadNotificationCountQuery, useMarkNotificationReadMutation,
+  useMarkAllNotificationsReadMutation,
+} = api;

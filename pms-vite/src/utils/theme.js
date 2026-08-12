@@ -18,7 +18,7 @@ const theme = createTheme({
     divider: "#E8EAED",
   },
   typography: {
-    fontFamily: "'Google Sans', 'Roboto', sans-serif",
+    fontFamily: "Inter, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
     h4: { fontWeight: 400 },
     h5: { fontWeight: 400 },
     h6: { fontWeight: 500 },

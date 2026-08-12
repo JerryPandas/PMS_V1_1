@@ -13,6 +13,7 @@ public class AppDbContext : DbContext
     public DbSet<SubItem> SubItems => Set<SubItem>();
     public DbSet<Comment> Comments => Set<Comment>();
     public DbSet<Attachment> Attachments => Set<Attachment>();
+    public DbSet<Notification> Notifications => Set<Notification>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -52,12 +53,20 @@ public class AppDbContext : DbContext
              .HasForeignKey(c => c.AuthorId).OnDelete(DeleteBehavior.Restrict);
         });
 
+        modelBuilder.Entity<Notification>(e => {
+            e.HasIndex(n => new { n.UserId, n.IsRead, n.CreatedAt });
+            e.HasOne(n => n.User).WithMany(u => u.Notifications)
+             .HasForeignKey(n => n.UserId).OnDelete(DeleteBehavior.Cascade);
+            e.HasOne(n => n.ActorUser).WithMany()
+             .HasForeignKey(n => n.ActorUserId).OnDelete(DeleteBehavior.NoAction);
+        });
+
         // Seed admin user
         modelBuilder.Entity<User>().HasData(new User
         {
             Id = 1,
             Username = "admin",
-            PasswordHash = BCrypt.Net.BCrypt.HashPassword("Admin@123"),
+            PasswordHash = "$2a$12$pAsc5u1kCsCrLqSMLNmqOOdGgJpH/lFRkKKx0HtZUT14uZmFaLwEG",
             Email = "admin@company.com",
             FullName = "System Admin",
             Role = "Admin",

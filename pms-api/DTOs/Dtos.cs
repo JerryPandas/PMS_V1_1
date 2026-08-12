@@ -4,7 +4,7 @@ namespace ProjectManagement.DTOs;
 public record LoginDto(string Username, string Password);
 public record RegisterDto(string Username, string Password, string Email, string FullName);
 public record RefreshTokenDto(string RefreshToken);
-public record AuthResponseDto(string Token, string RefreshToken, UserDto User);
+public record AuthResponseDto(string Token, string RefreshToken, DateTime RefreshTokenExpiresAt, UserDto User);
 public record RefreshResponseDto(string Token, UserDto User);
 
 // User DTOs
@@ -53,3 +53,7 @@ public record CreateCommentDto(string Content);
 public record ApiResponse<T>(bool Success, T? Data, string? Message, List<string>? Errors = null);
 public record PagedResult<T>(List<T> Items, int TotalCount, int PageNumber, int PageSize);
 public record ProjectStatsDto(int TotalProjects, int InProgress, int Completed, int TotalSubItems, int CompletedSubItems);
+public record UserStatsDto(int Total, int Admins, int Managers, int Members, int Active);
+public record NotificationDto(long Id, int UserId, int? ActorUserId, UserDto? ActorUser,
+    string Type, string Title, string Message, string? Route, bool IsRead, DateTime CreatedAt, DateTime? ReadAt);
+public record UnreadNotificationCountDto(int Count);
